@@ -1,0 +1,724 @@
+"""Testes para limitless.analysis."""
+
+import pandas as pd
+import pytest
+
+import matplotlib
+
+matplotlib.use("Agg")  # backend nao-interativo para CI/headless
+
+from limitless.analysis import (  # noqa: E402
+    avg_placement,
+    card_performance_by_archetype,
+    cards_by_archetype,
+    category_distribution,
+    co_occurring_cards,
+    deck_share,
+    placement_distribution,
+    plot_co_occurring_cards,
+    plot_placement_distribution,
+    rare_cards,
+    top_cards,
+    winrate,
+)
+
+
+@pytest.fixture
+def cards_df() -> pd.DataFrame:
+    """Fixture: 2 torneios, 3 decks, varias cartas."""
+    rows = [
+        # Torneio 1 - jogador 1 (Charizard ex)
+        ("t1", "p1", 1, "Charizard ex", "Charizard ex", 2, "Pokemon"),
+        ("t1", "p1", 1, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t1", "p1", 1, "Charizard ex", "Fire Energy", 8, "Energy"),
+        # Torneio 1 - jogador 2 (Charizard ex, mesma lista quase)
+        ("t1", "p2", 2, "Charizard ex", "Charizard ex", 3, "Pokemon"),
+        ("t1", "p2", 2, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t1", "p2", 2, "Charizard ex", "Boss's Orders", 2, "Trainer"),
+        # Torneio 1 - jogador 3 (Dragapult ex)
+        ("t1", "p3", 3, "Dragapult ex", "Dragapult ex", 3, "Pokemon"),
+        ("t1", "p3", 3, "Dragapult ex", "Iono", 4, "Trainer"),
+        ("t1", "p3", 3, "Dragapult ex", "Psychic Energy", 6, "Energy"),
+        # Torneio 2 - jogador 4 (Dragapult ex)
+        ("t2", "p4", 1, "Dragapult ex", "Dragapult ex", 4, "Pokemon"),
+        ("t2", "p4", 1, "Dragapult ex", "Iono", 3, "Trainer"),
+        ("t2", "p4", 1, "Dragapult ex", "Buddy-Buddy Poffin", 1, "Trainer"),
+    ]
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ],
+    )
+
+
+def test_top_cards_ranks_by_total_copies(cards_df):
+    """Top cartas: maior total de copias primeiro."""
+    result = top_cards(cards_df, top_n=10)
+
+    assert result.iloc[0]["card_name"] == "Iono"
+    assert result.iloc[0]["total_copies"] == 15
+    assert {"card_name", "total_copies", "decks_with_card", "inclusion_pct"}.issubset(
+        result.columns
+    )
+
+
+def test_top_cards_inclusion_pct(cards_df):
+    """inclusion_pct = decks_com_carta / total_decks."""
+    result = top_cards(cards_df, top_n=10)
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+
+    assert iono["decks_with_card"] == 4
+    assert iono["inclusion_pct"] == pytest.approx(100.0)
+
+
+def test_top_cards_respects_top_n(cards_df):
+    result = top_cards(cards_df, top_n=3)
+    assert len(result) == 3
+
+
+def test_cards_by_archetype_filters_correctly(cards_df):
+    """cards_by_archetype filtra por nome do deck."""
+    result = cards_by_archetype(cards_df, "Charizard ex")
+
+    names = set(result["card_name"])
+    assert "Charizard ex" in names
+    assert "Boss's Orders" in names
+    assert "Dragapult ex" not in names
+
+
+def test_cards_by_archetype_unknown_deck_returns_empty(cards_df):
+    result = cards_by_archetype(cards_df, "Nonexistent Deck")
+    assert result.empty
+
+
+def test_cards_by_archetype_avg_copies(cards_df):
+    """avg_copies media de copias por deck que inclui a carta."""
+    result = cards_by_archetype(cards_df, "Charizard ex")
+    charizard = result[result["card_name"] == "Charizard ex"].iloc[0]
+
+    assert charizard["avg_copies"] == pytest.approx(2.5)
+    assert charizard["inclusion_pct"] == pytest.approx(100.0)
+
+
+def test_category_distribution_global(cards_df):
+    """Soma de copias por categoria no meta inteiro."""
+    result = category_distribution(cards_df)
+
+    assert set(result["category"]) == {"Pokemon", "Trainer", "Energy"}
+    pokemon = result[result["category"] == "Pokemon"].iloc[0]
+    assert pokemon["total_copies"] == 12  # 2+3+3+4
+
+
+def test_category_distribution_by_deck(cards_df):
+    """by_deck=True quebra por arquetipo."""
+    result = category_distribution(cards_df, by_deck=True)
+
+    assert "deck_name" in result.columns
+    decks = set(result["deck_name"])
+    assert decks == {"Charizard ex", "Dragapult ex"}
+
+
+def test_rare_cards_filters_by_max_decks(cards_df):
+    """rare_cards traz cartas em <= max_decks."""
+    result = rare_cards(cards_df, max_decks=1)
+
+    names = set(result["card_name"])
+    assert "Boss's Orders" in names  # so em p2
+    assert "Buddy-Buddy Poffin" in names  # so em p4
+    assert "Iono" not in names  # esta em todos os decks
+
+
+def test_cards_by_archetype_same_player_in_multiple_tournaments():
+    """Mesmo nome de jogador em 2 torneios = 2 decks, nao 1.
+
+    Bug: usar player.nunique() colapsa os dois e gera avg_copies > 4.
+    """
+    rows = [
+        ("t1", "fcaio", 1, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t2", "fcaio", 1, "Charizard ex", "Iono", 4, "Trainer"),
+    ]
+    df = pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ],
+    )
+
+    result = cards_by_archetype(df, "Charizard ex")
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+
+    assert iono["decks_with_card"] == 2  # nao 1
+    assert iono["avg_copies"] == pytest.approx(4.0)  # nao 8.0
+    assert iono["inclusion_pct"] == pytest.approx(100.0)
+
+
+def test_top_cards_same_player_in_multiple_tournaments():
+    """Mesma checagem para top_cards: contagem de decks deve usar (torneio, jogador)."""
+    rows = [
+        ("t1", "fcaio", 1, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t2", "fcaio", 1, "Charizard ex", "Iono", 4, "Trainer"),
+    ]
+    df = pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ],
+    )
+
+    result = top_cards(df, top_n=10)
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+
+    assert iono["decks_with_card"] == 2
+    assert iono["inclusion_pct"] == pytest.approx(100.0)
+
+
+def test_deck_share_counts_unique_players(cards_df):
+    """deck_share: % de jogadores por arquetipo."""
+    result = deck_share(cards_df)
+
+    assert {"deck_name", "n_players", "share_pct"}.issubset(result.columns)
+    assert result["n_players"].sum() == 4  # p1, p2, p3, p4
+    char = result[result["deck_name"] == "Charizard ex"].iloc[0]
+    assert char["n_players"] == 2
+    assert char["share_pct"] == pytest.approx(50.0)
+
+
+@pytest.fixture
+def standings_df() -> pd.DataFrame:
+    """Fixture: 3 arquetipos com tamanhos de amostra diferentes p/ testar min_decks.
+
+    - Charizard ex: 6 decks, placings [1,3,5,7,4,7] -> avg=4.5, top3=2 (33.3%).
+    - Dragapult ex: 5 decks, placings [2,1,3,4,3]   -> avg=2.6, top3=4 (80%).
+    - Lugia VSTAR: 2 decks (abaixo de min_decks=5).
+    """
+    rows = [
+        ("t1", "p1", 1, "Charizard ex"),
+        ("t1", "p2", 3, "Charizard ex"),
+        ("t1", "p3", 5, "Charizard ex"),
+        ("t2", "p4", 7, "Charizard ex"),
+        ("t2", "p5", 4, "Charizard ex"),
+        ("t2", "p6", 7, "Charizard ex"),
+        ("t1", "p7", 2, "Dragapult ex"),
+        ("t1", "p8", 1, "Dragapult ex"),
+        ("t2", "p9", 3, "Dragapult ex"),
+        ("t2", "p10", 4, "Dragapult ex"),
+        ("t2", "p11", 3, "Dragapult ex"),
+        ("t1", "p12", 1, "Lugia VSTAR"),
+        ("t2", "p13", 1, "Lugia VSTAR"),
+    ]
+    return pd.DataFrame(
+        rows, columns=["tournament_id", "player", "placing", "deck_name"]
+    )
+
+
+def test_avg_placement_basic(standings_df):
+    """Media de placing (absoluto + normalizado) por arquetipo."""
+    result = avg_placement(standings_df)
+
+    char = result[result["deck_name"] == "Charizard ex"].iloc[0]
+    drag = result[result["deck_name"] == "Dragapult ex"].iloc[0]
+    assert char["avg_placing"] == pytest.approx(4.5)
+    assert char["n_decks"] == 6
+    assert drag["avg_placing"] == pytest.approx(2.6)
+    assert drag["n_decks"] == 5
+
+
+def test_avg_placement_pct_normalizes_by_tournament_size(standings_df):
+    """avg_placing_pct = placing / tamanho_torneio * 100.
+
+    Fixture: t1 tem 6 jogadores, t2 tem 7. Dragapult ex placings:
+    t1=[2,1] -> 33.33%, 16.67%; t2=[3,4,3] -> 42.86%, 57.14%, 42.86%.
+    Media = (33.33+16.67+42.86+57.14+42.86)/5 = 38.57%.
+    """
+    result = avg_placement(standings_df)
+    drag = result[result["deck_name"] == "Dragapult ex"].iloc[0]
+    assert drag["avg_placing_pct"] == pytest.approx(38.5714, rel=1e-3)
+
+
+def test_avg_placement_filters_min_decks(standings_df):
+    """Arquetipos com menos de min_decks aparicoes sao filtrados."""
+    result = avg_placement(standings_df, min_decks=5)
+    assert "Lugia VSTAR" not in set(result["deck_name"])
+
+    permissive = avg_placement(standings_df, min_decks=1)
+    assert "Lugia VSTAR" in set(permissive["deck_name"])
+
+
+def test_avg_placement_sorted_best_first(standings_df):
+    """Resultado ordenado por avg_placing (menor = melhor) primeiro."""
+    result = avg_placement(standings_df)
+    assert result.iloc[0]["deck_name"] == "Dragapult ex"
+
+
+def test_avg_placement_empty():
+    """DataFrame vazio retorna DataFrame com as colunas certas."""
+    empty = pd.DataFrame(columns=["tournament_id", "player", "placing", "deck_name"])
+    result = avg_placement(empty)
+    assert result.empty
+    assert list(result.columns) == [
+        "deck_name",
+        "n_decks",
+        "avg_placing",
+        "avg_placing_pct",
+    ]
+
+
+def test_winrate_top_3_default(standings_df):
+    """Win = placing <= 3. Dragapult: 4/5 = 80%, Charizard: 2/6 = 33.3%."""
+    result = winrate(standings_df)
+
+    drag = result[result["deck_name"] == "Dragapult ex"].iloc[0]
+    char = result[result["deck_name"] == "Charizard ex"].iloc[0]
+    assert drag["wins"] == 4
+    assert drag["winrate_pct"] == pytest.approx(80.0)
+    assert char["wins"] == 2
+    assert char["winrate_pct"] == pytest.approx(2 / 6 * 100)
+
+
+def test_winrate_custom_top_n(standings_df):
+    """top_n=8 muda o calculo: Charizard ex passa para 100% (todos <= 8)."""
+    result = winrate(standings_df, top_n=8)
+    char = result[result["deck_name"] == "Charizard ex"].iloc[0]
+    assert char["wins"] == 6
+    assert char["winrate_pct"] == pytest.approx(100.0)
+
+
+def test_winrate_filters_min_decks(standings_df):
+    """Arquetipos abaixo de min_decks sao filtrados."""
+    result = winrate(standings_df, min_decks=5)
+    assert "Lugia VSTAR" not in set(result["deck_name"])
+
+
+def test_winrate_empty():
+    """DataFrame vazio retorna DataFrame com as colunas certas."""
+    empty = pd.DataFrame(columns=["tournament_id", "player", "placing", "deck_name"])
+    result = winrate(empty)
+    assert result.empty
+    assert list(result.columns) == ["deck_name", "n_decks", "wins", "winrate_pct"]
+
+
+def test_placement_distribution_median_basic(standings_df):
+    """Mediana e quartis (Q1, Q3) absolutos por arquetipo.
+
+    Charizard ex placings [1,3,5,7,4,7] -> sorted [1,3,4,5,7,7]:
+      mediana=4.5, Q1=3.25, Q3=6.5 (interpolacao linear do pandas).
+    Dragapult ex placings [2,1,3,4,3] -> sorted [1,2,3,3,4]:
+      mediana=3.0, Q1=2.0, Q3=3.0.
+    """
+    result = placement_distribution(standings_df)
+
+    char = result[result["deck_name"] == "Charizard ex"].iloc[0]
+    drag = result[result["deck_name"] == "Dragapult ex"].iloc[0]
+
+    assert char["median_placing"] == pytest.approx(4.5)
+    assert char["q1_placing"] == pytest.approx(3.25)
+    assert char["q3_placing"] == pytest.approx(6.5)
+    assert char["n_decks"] == 6
+
+    assert drag["median_placing"] == pytest.approx(3.0)
+    assert drag["q1_placing"] == pytest.approx(2.0)
+    assert drag["q3_placing"] == pytest.approx(3.0)
+    assert drag["n_decks"] == 5
+
+
+def test_placement_distribution_pct_present(standings_df):
+    """Versoes _pct existem e refletem a normalizacao por tamanho de torneio."""
+    result = placement_distribution(standings_df)
+    drag = result[result["deck_name"] == "Dragapult ex"].iloc[0]
+
+    expected_pct_cols = {"median_placing_pct", "q1_placing_pct", "q3_placing_pct"}
+    assert expected_pct_cols.issubset(result.columns)
+
+    # _pct e diferente do absoluto (torneio tem >1 jogador).
+    assert drag["median_placing_pct"] != drag["median_placing"]
+    # Q1 <= mediana <= Q3 (invariante de quartis).
+    assert drag["q1_placing_pct"] <= drag["median_placing_pct"]
+    assert drag["median_placing_pct"] <= drag["q3_placing_pct"]
+
+
+def test_placement_distribution_filters_min_decks(standings_df):
+    """Arquetipos abaixo de min_decks sao filtrados."""
+    result = placement_distribution(standings_df, min_decks=5)
+    assert "Lugia VSTAR" not in set(result["deck_name"])
+
+    permissive = placement_distribution(standings_df, min_decks=1)
+    assert "Lugia VSTAR" in set(permissive["deck_name"])
+
+
+def test_placement_distribution_sorted_best_first(standings_df):
+    """Ordenado por median_placing_pct ascendente (menor = melhor)."""
+    result = placement_distribution(standings_df)
+    assert result.iloc[0]["deck_name"] == "Dragapult ex"
+
+
+def test_placement_distribution_empty():
+    """DataFrame vazio retorna DataFrame com as colunas corretas em ordem."""
+    empty = pd.DataFrame(columns=["tournament_id", "player", "placing", "deck_name"])
+    result = placement_distribution(empty)
+    assert result.empty
+    assert list(result.columns) == [
+        "deck_name",
+        "n_decks",
+        "median_placing",
+        "q1_placing",
+        "q3_placing",
+        "median_placing_pct",
+        "q1_placing_pct",
+        "q3_placing_pct",
+    ]
+
+
+@pytest.fixture
+def cards_and_standings() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Fixture combinada: cards_df e standings_df ligados por (torneio, jogador).
+
+    Charizard ex em 2 torneios (t1 com 10 standings, t2 com 10):
+      - t1/p1 placing=1 → joga Iono + CardX
+      - t1/p2 placing=3 → joga so Iono
+      - t2/p3 placing=1 → joga Iono + CardX
+      - t2/p4 placing=5 → joga Iono + CardX
+      - t2/p5 placing=7 → joga so Iono
+
+    Iono aparece em 5/5 decks. CardX em 3/5.
+    Outros arquetipos (Dragapult, Other) preenchem o torneio para tamanho=10.
+    """
+    cards_rows = [
+        ("t1", "p1", 1, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t1", "p1", 1, "Charizard ex", "CardX", 2, "Pokemon"),
+        ("t1", "p2", 3, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t2", "p3", 1, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t2", "p3", 1, "Charizard ex", "CardX", 3, "Pokemon"),
+        ("t2", "p4", 5, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t2", "p4", 5, "Charizard ex", "CardX", 2, "Pokemon"),
+        ("t2", "p5", 7, "Charizard ex", "Iono", 4, "Trainer"),
+    ]
+    cards = pd.DataFrame(
+        cards_rows,
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ],
+    )
+
+    standings_rows = [
+        ("t1", "p1", 1, "Charizard ex"),
+        ("t1", "p6", 2, "Dragapult ex"),
+        ("t1", "p2", 3, "Charizard ex"),
+        ("t1", "f1", 4, "Other"),
+        ("t1", "f2", 5, "Other"),
+        ("t1", "f3", 6, "Other"),
+        ("t1", "f4", 7, "Other"),
+        ("t1", "f5", 8, "Other"),
+        ("t1", "f6", 9, "Other"),
+        ("t1", "f7", 10, "Other"),
+        ("t2", "p3", 1, "Charizard ex"),
+        ("t2", "g1", 2, "Other"),
+        ("t2", "g2", 3, "Other"),
+        ("t2", "g3", 4, "Other"),
+        ("t2", "p4", 5, "Charizard ex"),
+        ("t2", "g4", 6, "Other"),
+        ("t2", "p5", 7, "Charizard ex"),
+        ("t2", "g5", 8, "Other"),
+        ("t2", "g6", 9, "Other"),
+        ("t2", "g7", 10, "Other"),
+    ]
+    standings = pd.DataFrame(
+        standings_rows,
+        columns=["tournament_id", "player", "placing", "deck_name"],
+    )
+    return cards, standings
+
+
+def test_card_performance_by_archetype_basic(cards_and_standings):
+    """avg_placing e winrate refletem placings dos decks que jogam a carta."""
+    cards, standings = cards_and_standings
+    result = card_performance_by_archetype(cards, standings, "Charizard ex")
+
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+    # Iono em 5 decks, placings [1, 3, 1, 5, 7] -> media 3.4, top3=3 (60%)
+    assert iono["n_decks_with_card"] == 5
+    assert iono["avg_placing"] == pytest.approx(3.4)
+    assert iono["winrate_pct"] == pytest.approx(60.0)
+
+    cardx = result[result["card_name"] == "CardX"].iloc[0]
+    # CardX em 3 decks, placings [1, 1, 5] -> media 7/3, top3=2 (66.67%)
+    assert cardx["n_decks_with_card"] == 3
+    assert cardx["avg_placing"] == pytest.approx(7 / 3)
+    assert cardx["winrate_pct"] == pytest.approx(2 / 3 * 100)
+
+
+def test_card_performance_by_archetype_normalizes_by_tournament_size(
+    cards_and_standings,
+):
+    """avg_placing_pct = media de (placing / tamanho_torneio * 100)."""
+    cards, standings = cards_and_standings
+    result = card_performance_by_archetype(cards, standings, "Charizard ex")
+
+    # t1 e t2 ambos com 10 standings.
+    # Iono placings_pct = [10, 30, 10, 50, 70] -> media 34.0.
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+    assert iono["avg_placing_pct"] == pytest.approx(34.0)
+
+
+def test_card_performance_by_archetype_uses_full_tournament_size(
+    cards_and_standings,
+):
+    """Tamanho do torneio vem do standings_df inteiro (todos arquetipos),
+    nao so do arquetipo filtrado. Se usasse so Charizard ex (2 em t1, 3 em t2)
+    o avg_placing_pct seria muito maior."""
+    cards, standings = cards_and_standings
+    result = card_performance_by_archetype(cards, standings, "Charizard ex")
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+
+    # Com tamanho cheio (10): 34.0. Com so Charizard (2/3): muito maior (>100).
+    assert iono["avg_placing_pct"] < 50
+
+
+def test_card_performance_by_archetype_excludes_invalid_placings():
+    """Decks com placing=0 (invalido / _safe_int sentinela) sao ignorados."""
+    cards = pd.DataFrame(
+        [
+            ("t1", "p1", 1, "Charizard ex", "Iono", 4, "Trainer"),
+            ("t1", "p2", 0, "Charizard ex", "Iono", 4, "Trainer"),
+        ],
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ],
+    )
+    standings = pd.DataFrame(
+        [
+            ("t1", "p1", 1, "Charizard ex"),
+            ("t1", "p2", 0, "Charizard ex"),
+        ],
+        columns=["tournament_id", "player", "placing", "deck_name"],
+    )
+    result = card_performance_by_archetype(cards, standings, "Charizard ex")
+
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+    # Apenas p1 (placing=1) deve contar.
+    assert iono["n_decks_with_card"] == 1
+    assert iono["avg_placing"] == pytest.approx(1.0)
+
+
+def test_card_performance_by_archetype_custom_win_top_n(cards_and_standings):
+    """win_top_n=1: so 1o lugar conta como vitoria.
+
+    Iono placings [1, 3, 1, 5, 7] -> 2 vitorias (placing=1) = 40%.
+    """
+    cards, standings = cards_and_standings
+    result = card_performance_by_archetype(
+        cards, standings, "Charizard ex", win_top_n=1
+    )
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+    assert iono["winrate_pct"] == pytest.approx(40.0)
+
+
+def test_card_performance_by_archetype_unknown_deck_returns_empty(
+    cards_and_standings,
+):
+    """Arquetipo inexistente retorna DataFrame vazio com colunas corretas."""
+    cards, standings = cards_and_standings
+    result = card_performance_by_archetype(cards, standings, "Nonexistent")
+
+    assert result.empty
+    assert list(result.columns) == [
+        "card_name",
+        "n_decks_with_card",
+        "avg_placing",
+        "avg_placing_pct",
+        "winrate_pct",
+    ]
+
+
+def test_card_performance_by_archetype_empty_inputs():
+    """cards_df e/ou standings_df vazios → DataFrame vazio."""
+    empty_cards = pd.DataFrame(
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ]
+    )
+    empty_standings = pd.DataFrame(
+        columns=["tournament_id", "player", "placing", "deck_name"]
+    )
+
+    result = card_performance_by_archetype(empty_cards, empty_standings, "Charizard ex")
+    assert result.empty
+    assert list(result.columns) == [
+        "card_name",
+        "n_decks_with_card",
+        "avg_placing",
+        "avg_placing_pct",
+        "winrate_pct",
+    ]
+
+
+def test_plot_placement_distribution_smoke(standings_df):
+    """Smoke test: boxplot executa sem erro em ambos os modos."""
+    ax_norm = plot_placement_distribution(standings_df, min_decks=2, normalized=True)
+    ax_abs = plot_placement_distribution(standings_df, min_decks=2, normalized=False)
+
+    assert ax_norm is not None
+    assert ax_abs is not None
+    # Eixo X invertido (esquerda = melhor) em ambos os modos.
+    xlim_norm = ax_norm.get_xlim()
+    assert xlim_norm[0] > xlim_norm[1]
+
+
+CO_OCCUR_COLS = [
+    "card_name",
+    "category",
+    "decks_with_both",
+    "co_occurrence_pct",
+    "avg_copies",
+]
+
+
+def test_co_occurring_cards_basic(cards_df):
+    """Co-ocorrencia com Iono nos decks Charizard ex (p1 e p2 jogam ambos).
+
+    Charizard ex aparece nos 2 decks-ancora (copias 2 e 3 -> avg 2.5, 100%).
+    Fire Energy so em p1 (1 deck, 50%); Boss's Orders so em p2 (1 deck, 50%).
+    """
+    result = co_occurring_cards(cards_df, "Charizard ex", "Iono")
+
+    assert set(CO_OCCUR_COLS).issubset(result.columns)
+    char = result[result["card_name"] == "Charizard ex"].iloc[0]
+    assert char["decks_with_both"] == 2
+    assert char["co_occurrence_pct"] == pytest.approx(100.0)
+    assert char["avg_copies"] == pytest.approx(2.5)
+
+    fire = result[result["card_name"] == "Fire Energy"].iloc[0]
+    assert fire["decks_with_both"] == 1
+    assert fire["co_occurrence_pct"] == pytest.approx(50.0)
+
+
+def test_co_occurring_cards_excludes_anchor(cards_df):
+    """A propria carta-ancora nao aparece no resultado."""
+    result = co_occurring_cards(cards_df, "Charizard ex", "Iono")
+    assert "Iono" not in set(result["card_name"])
+
+
+def test_co_occurring_cards_isolates_archetype(cards_df):
+    """So conta decks do arquetipo selecionado (nao vaza de Dragapult ex)."""
+    result = co_occurring_cards(cards_df, "Charizard ex", "Iono")
+    names = set(result["card_name"])
+    assert "Dragapult ex" not in names
+    assert "Psychic Energy" not in names
+
+
+def test_co_occurring_cards_sorted_by_co_occurrence_desc(cards_df):
+    """Ordenado por co_occurrence_pct desc (carta em todos os decks no topo)."""
+    result = co_occurring_cards(cards_df, "Charizard ex", "Iono")
+    assert result.iloc[0]["card_name"] == "Charizard ex"
+
+
+def test_co_occurring_cards_card_absent_returns_empty(cards_df):
+    """Carta ausente no arquetipo -> vazio com colunas corretas."""
+    result = co_occurring_cards(cards_df, "Charizard ex", "Psychic Energy")
+    assert result.empty
+    assert list(result.columns) == CO_OCCUR_COLS
+
+
+def test_co_occurring_cards_unknown_deck_returns_empty(cards_df):
+    """Arquetipo inexistente -> vazio com colunas corretas."""
+    result = co_occurring_cards(cards_df, "Nonexistent Deck", "Iono")
+    assert result.empty
+    assert list(result.columns) == CO_OCCUR_COLS
+
+
+def test_co_occurring_cards_empty_df():
+    """cards_df vazio -> vazio com colunas na ordem certa."""
+    empty = pd.DataFrame(
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ]
+    )
+    result = co_occurring_cards(empty, "Charizard ex", "Iono")
+    assert result.empty
+    assert list(result.columns) == CO_OCCUR_COLS
+
+
+def test_co_occurring_cards_respects_top_n(cards_df):
+    """top_n limita o numero de linhas retornadas."""
+    result = co_occurring_cards(cards_df, "Charizard ex", "Iono", top_n=1)
+    assert len(result) == 1
+
+
+def test_co_occurring_cards_same_player_in_multiple_tournaments():
+    """Mesmo jogador em 2 torneios = 2 decks-ancora, nao 1 (invariante deck-uid).
+
+    Sem o deck-uid, colapsar por player contaria 1 deck e inflaria avg_copies.
+    """
+    rows = [
+        ("t1", "fcaio", 1, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t1", "fcaio", 1, "Charizard ex", "Pidgeot ex", 2, "Pokemon"),
+        ("t2", "fcaio", 1, "Charizard ex", "Iono", 4, "Trainer"),
+        ("t2", "fcaio", 1, "Charizard ex", "Pidgeot ex", 2, "Pokemon"),
+    ]
+    df = pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ],
+    )
+
+    result = co_occurring_cards(df, "Charizard ex", "Iono")
+    pidgeot = result[result["card_name"] == "Pidgeot ex"].iloc[0]
+    assert pidgeot["decks_with_both"] == 2  # nao 1
+    assert pidgeot["co_occurrence_pct"] == pytest.approx(100.0)
+    assert pidgeot["avg_copies"] == pytest.approx(2.0)  # nao 4.0
+
+
+def test_plot_co_occurring_cards_smoke(cards_df):
+    """Smoke test: barh executa sem erro sobre um resultado real."""
+    result = co_occurring_cards(cards_df, "Charizard ex", "Iono")
+    ax = plot_co_occurring_cards(result, n=10)
+    assert ax is not None

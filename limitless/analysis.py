@@ -1,0 +1,571 @@
+"""Analises sobre o cards_df (formato tidy: 1 linha por carta-jogador-torneio).
+
+Todas as funcoes sao puras (sem I/O) e retornam DataFrames novos.
+Helpers de plot estao no final do arquivo.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pandas as pd
+
+if TYPE_CHECKING:  # pragma: no cover
+    from matplotlib.axes import Axes
+
+
+DECK_UID_COL = "_deck_uid"
+
+
+def _with_deck_uid(cards_df: pd.DataFrame) -> pd.DataFrame:
+    """Adiciona coluna que identifica unicamente cada deck (torneio + jogador).
+
+    Necessario porque o mesmo nome de jogador pode aparecer em varios
+    torneios — colapsa-los como 1 inflaria avg_copies acima do limite (4).
+    """
+    uid = cards_df["tournament_id"].astype(str) + "::" + cards_df["player"].astype(str)
+    return cards_df.assign(**{DECK_UID_COL: uid})
+
+
+def _total_decks(cards_df: pd.DataFrame) -> int:
+    """Conta decks unicos (cada par tournament_id+player e um deck)."""
+    if cards_df.empty:
+        return 0
+    return cards_df.groupby(["tournament_id", "player"]).ngroups
+
+
+def top_cards(cards_df: pd.DataFrame, top_n: int = 30) -> pd.DataFrame:
+    """Ranking de cartas mais jogadas no meta.
+
+    Retorna colunas: card_name, total_copies, decks_with_card, inclusion_pct.
+    """
+    if cards_df.empty:
+        return pd.DataFrame(
+            columns=["card_name", "total_copies", "decks_with_card", "inclusion_pct"]
+        )
+
+    total_decks = _total_decks(cards_df)
+    df = _with_deck_uid(cards_df)
+    agg = (
+        df.groupby("card_name")
+        .agg(
+            total_copies=("count", "sum"),
+            decks_with_card=(DECK_UID_COL, "nunique"),
+        )
+        .reset_index()
+    )
+    agg["inclusion_pct"] = (agg["decks_with_card"] / total_decks) * 100
+    return (
+        agg.sort_values("total_copies", ascending=False)
+        .head(top_n)
+        .reset_index(drop=True)
+    )
+
+
+def cards_by_archetype(
+    cards_df: pd.DataFrame, deck_name: str, top_n: int = 30
+) -> pd.DataFrame:
+    """Cartas mais usadas em um arquetipo especifico (ex: 'Charizard ex').
+
+    Retorna colunas: card_name, category, avg_copies, decks_with_card,
+    inclusion_pct.
+    """
+    subset = cards_df[cards_df["deck_name"] == deck_name]
+    if subset.empty:
+        return pd.DataFrame(
+            columns=[
+                "card_name",
+                "category",
+                "avg_copies",
+                "decks_with_card",
+                "inclusion_pct",
+            ]
+        )
+
+    total_decks = _total_decks(subset)
+    df = _with_deck_uid(subset)
+    agg = (
+        df.groupby(["card_name", "category"])
+        .agg(
+            total_copies=("count", "sum"),
+            decks_with_card=(DECK_UID_COL, "nunique"),
+        )
+        .reset_index()
+    )
+    agg["avg_copies"] = agg["total_copies"] / agg["decks_with_card"]
+    agg["inclusion_pct"] = (agg["decks_with_card"] / total_decks) * 100
+    return (
+        agg.sort_values(["inclusion_pct", "avg_copies"], ascending=False)
+        .head(top_n)
+        .reset_index(drop=True)
+    )
+
+
+def co_occurring_cards(
+    cards_df: pd.DataFrame, deck_name: str, card_name: str, top_n: int = 30
+) -> pd.DataFrame:
+    """Cartas que mais co-ocorrem com `card_name` dentro de `deck_name`.
+
+    Olha os decks (tournament_id+player) do arquetipo que incluem
+    `card_name` e conta, entre eles, quais outras cartas aparecem junto e
+    com que frequencia. Util pra ver o "pacote" que acompanha uma carta
+    tech/variante (ex: o que vem junto de 'Risky Ruins' nos decks Dragapult).
+
+    Retorna colunas: card_name, category, decks_with_both, co_occurrence_pct,
+    avg_copies. Ordenado por co_occurrence_pct desc. A propria carta-ancora
+    e excluida do resultado.
+    """
+    cols = [
+        "card_name",
+        "category",
+        "decks_with_both",
+        "co_occurrence_pct",
+        "avg_copies",
+    ]
+    subset = cards_df[cards_df["deck_name"] == deck_name]
+    if subset.empty:
+        return pd.DataFrame(columns=cols)
+
+    df = _with_deck_uid(subset)
+    anchor_uids = set(df.loc[df["card_name"] == card_name, DECK_UID_COL])
+    if not anchor_uids:
+        return pd.DataFrame(columns=cols)
+
+    companions = df[df[DECK_UID_COL].isin(anchor_uids) & (df["card_name"] != card_name)]
+    agg = (
+        companions.groupby(["card_name", "category"])
+        .agg(
+            decks_with_both=(DECK_UID_COL, "nunique"),
+            total_copies=("count", "sum"),
+        )
+        .reset_index()
+    )
+    agg["co_occurrence_pct"] = (agg["decks_with_both"] / len(anchor_uids)) * 100
+    agg["avg_copies"] = agg["total_copies"] / agg["decks_with_both"]
+    return (
+        agg.sort_values(["co_occurrence_pct", "avg_copies"], ascending=False)[cols]
+        .head(top_n)
+        .reset_index(drop=True)
+    )
+
+
+def card_performance_by_archetype(
+    cards_df: pd.DataFrame,
+    standings_df: pd.DataFrame,
+    deck_name: str,
+    win_top_n: int = 3,
+) -> pd.DataFrame:
+    """Performance dos decks de `deck_name` que jogam cada carta.
+
+    Para cada carta no arquetipo, agrega placing medio e winrate apenas
+    dos decks (tournament_id+player) do arquetipo que incluem aquela
+    carta. Util pra responder "cartas X correlacionam com bons
+    resultados dentro do arquetipo?".
+
+    Unica funcao que cruza cards_df com standings_df — a metrica e
+    por-carta mas a fonte do placing e o standings.
+
+    Args:
+        cards_df: tidy DataFrame de cartas (output do collector).
+        standings_df: 1 linha por (torneio, jogador) com 'placing'.
+        deck_name: arquetipo alvo.
+        win_top_n: corte de vitoria (default 3, igual a winrate()).
+
+    Retorna: card_name, n_decks_with_card, avg_placing,
+        avg_placing_pct, winrate_pct. n_decks_with_card pode ser menor
+        que decks_with_card de cards_by_archetype porque decks com
+        placing invalido (=0) sao excluidos.
+    """
+    cols = [
+        "card_name",
+        "n_decks_with_card",
+        "avg_placing",
+        "avg_placing_pct",
+        "winrate_pct",
+    ]
+    if cards_df.empty or standings_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    # Tamanho do torneio = total de standings validos do tournament_id
+    # (independente do arquetipo). Mesmo padrao de avg_placement.
+    valid = standings_df[standings_df["placing"] > 0].copy()
+    tournament_size = valid.groupby("tournament_id")["placing"].transform("size")
+    valid["_placing_pct"] = valid["placing"] / tournament_size * 100
+    valid["_win"] = valid["placing"].between(1, win_top_n)
+    valid[DECK_UID_COL] = (
+        valid["tournament_id"].astype(str) + "::" + valid["player"].astype(str)
+    )
+
+    # Decks do arquetipo (mesmo deck_uid, com placing valido).
+    arch_decks = valid[valid["deck_name"] == deck_name][
+        [DECK_UID_COL, "placing", "_placing_pct", "_win"]
+    ]
+    if arch_decks.empty:
+        return pd.DataFrame(columns=cols)
+
+    # Pares (carta, deck) do arquetipo no cards_df.
+    arch_cards = _with_deck_uid(cards_df[cards_df["deck_name"] == deck_name])
+    pairs = arch_cards[["card_name", DECK_UID_COL]].drop_duplicates()
+
+    merged = pairs.merge(arch_decks, on=DECK_UID_COL, how="inner")
+    if merged.empty:
+        return pd.DataFrame(columns=cols)
+
+    agg = (
+        merged.groupby("card_name")
+        .agg(
+            n_decks_with_card=(DECK_UID_COL, "nunique"),
+            avg_placing=("placing", "mean"),
+            avg_placing_pct=("_placing_pct", "mean"),
+            winrate_pct=("_win", lambda s: s.mean() * 100),
+        )
+        .reset_index()
+    )
+    return agg[cols].reset_index(drop=True)
+
+
+def category_distribution(
+    cards_df: pd.DataFrame, by_deck: bool = False
+) -> pd.DataFrame:
+    """Distribuicao Pokemon / Treinador / Energia.
+
+    Args:
+        cards_df: DataFrame de cartas.
+        by_deck: Se True, quebra por arquetipo (col 'deck_name' incluida).
+    """
+    if cards_df.empty:
+        cols = ["category", "total_copies", "share_pct"]
+        if by_deck:
+            cols.insert(0, "deck_name")
+        return pd.DataFrame(columns=cols)
+
+    group_cols = ["deck_name", "category"] if by_deck else ["category"]
+    agg = cards_df.groupby(group_cols)["count"].sum().reset_index(name="total_copies")
+    if by_deck:
+        totals = agg.groupby("deck_name")["total_copies"].transform("sum")
+    else:
+        totals = agg["total_copies"].sum()
+    agg["share_pct"] = (agg["total_copies"] / totals) * 100
+    return agg.reset_index(drop=True)
+
+
+def rare_cards(cards_df: pd.DataFrame, max_decks: int = 3) -> pd.DataFrame:
+    """Cartas que aparecem em no maximo max_decks (tech choices)."""
+    if cards_df.empty:
+        return pd.DataFrame(columns=["card_name", "decks_with_card", "deck_names"])
+
+    df = _with_deck_uid(cards_df)
+    agg = (
+        df.groupby("card_name")
+        .agg(
+            decks_with_card=(DECK_UID_COL, "nunique"),
+            deck_names=("deck_name", lambda s: ", ".join(sorted(set(s)))),
+        )
+        .reset_index()
+    )
+    return (
+        agg[agg["decks_with_card"] <= max_decks]
+        .sort_values("decks_with_card")
+        .reset_index(drop=True)
+    )
+
+
+def deck_share(cards_df: pd.DataFrame) -> pd.DataFrame:
+    """Participacao de cada arquetipo no meta (% jogadores)."""
+    if cards_df.empty:
+        return pd.DataFrame(columns=["deck_name", "n_players", "share_pct"])
+
+    unique = cards_df[["tournament_id", "player", "deck_name"]].drop_duplicates()
+    agg = (
+        unique.groupby("deck_name")
+        .size()
+        .reset_index(name="n_players")
+        .sort_values("n_players", ascending=False)
+    )
+    total = agg["n_players"].sum()
+    agg["share_pct"] = (agg["n_players"] / total) * 100
+    return agg.reset_index(drop=True)
+
+
+def avg_placement(standings_df: pd.DataFrame, min_decks: int = 5) -> pd.DataFrame:
+    """Classificacao media de cada arquetipo nos torneios.
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador) com coluna 'placing'.
+        min_decks: filtra arquetipos com menos aparicoes (default 5).
+
+    Retorna: deck_name, n_decks, avg_placing, avg_placing_pct.
+        - avg_placing: posicao absoluta media (1 = melhor).
+        - avg_placing_pct: posicao normalizada pelo tamanho do torneio
+          (placing/total_no_torneio*100). Permite comparar torneios de
+          tamanhos diferentes. 10% = top 10% do torneio, 50% = mediano.
+    """
+    cols = ["deck_name", "n_decks", "avg_placing", "avg_placing_pct"]
+    if standings_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    # placing=0 vem de _safe_int quando o dado e invalido; ignorar.
+    valid = standings_df[standings_df["placing"] > 0].copy()
+    # Tamanho do torneio = nro de standings validos do mesmo tournament_id.
+    tournament_size = valid.groupby("tournament_id")["placing"].transform("size")
+    valid["_placing_pct"] = valid["placing"] / tournament_size * 100
+
+    agg = (
+        valid.groupby("deck_name")
+        .agg(
+            n_decks=("placing", "size"),
+            avg_placing=("placing", "mean"),
+            avg_placing_pct=("_placing_pct", "mean"),
+        )
+        .reset_index()
+    )
+    return (
+        agg[agg["n_decks"] >= min_decks]
+        .sort_values("avg_placing_pct")
+        .reset_index(drop=True)
+    )
+
+
+def winrate(
+    standings_df: pd.DataFrame, top_n: int = 3, min_decks: int = 5
+) -> pd.DataFrame:
+    """Winrate de cada arquetipo (win = terminou no top N).
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador) com coluna 'placing'.
+        top_n: corte para considerar vitoria (default 3).
+        min_decks: filtra arquetipos com menos aparicoes (default 5).
+
+    Retorna: deck_name, n_decks, wins, winrate_pct (ordenado por winrate desc).
+    """
+    cols = ["deck_name", "n_decks", "wins", "winrate_pct"]
+    if standings_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    valid = standings_df[standings_df["placing"] > 0].copy()
+    valid["_win"] = valid["placing"].between(1, top_n)
+    agg = (
+        valid.groupby("deck_name")
+        .agg(n_decks=("placing", "size"), wins=("_win", "sum"))
+        .reset_index()
+    )
+    agg["winrate_pct"] = (agg["wins"] / agg["n_decks"]) * 100
+    return (
+        agg[agg["n_decks"] >= min_decks]
+        .sort_values("winrate_pct", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def placement_distribution(
+    standings_df: pd.DataFrame, min_decks: int = 5
+) -> pd.DataFrame:
+    """Mediana e quartis (Q1, Q3) das classificacoes por arquetipo.
+
+    Mais robusto a outliers que avg_placement — mostra a forma da
+    distribuicao (Q1-mediana-Q3), nao so o centro. Util quando um
+    arquetipo tem alguns decks campeoes e muitos ruins (ou vice-versa),
+    o que distorce a media.
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador) com coluna 'placing'.
+        min_decks: filtra arquetipos com menos aparicoes (default 5).
+
+    Retorna: deck_name, n_decks,
+        median_placing, q1_placing, q3_placing,             # absoluto
+        median_placing_pct, q1_placing_pct, q3_placing_pct  # normalizado
+        ordenado por median_placing_pct (menor = melhor).
+    """
+    cols = [
+        "deck_name",
+        "n_decks",
+        "median_placing",
+        "q1_placing",
+        "q3_placing",
+        "median_placing_pct",
+        "q1_placing_pct",
+        "q3_placing_pct",
+    ]
+    if standings_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    # placing=0 vem de _safe_int quando o dado e invalido; ignorar.
+    valid = standings_df[standings_df["placing"] > 0].copy()
+    tournament_size = valid.groupby("tournament_id")["placing"].transform("size")
+    valid["_placing_pct"] = valid["placing"] / tournament_size * 100
+
+    agg = (
+        valid.groupby("deck_name")
+        .agg(
+            n_decks=("placing", "size"),
+            median_placing=("placing", "median"),
+            q1_placing=("placing", lambda s: s.quantile(0.25)),
+            q3_placing=("placing", lambda s: s.quantile(0.75)),
+            median_placing_pct=("_placing_pct", "median"),
+            q1_placing_pct=("_placing_pct", lambda s: s.quantile(0.25)),
+            q3_placing_pct=("_placing_pct", lambda s: s.quantile(0.75)),
+        )
+        .reset_index()
+    )
+    return (
+        agg[agg["n_decks"] >= min_decks][cols]
+        .sort_values("median_placing_pct")
+        .reset_index(drop=True)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Plot helpers (lazy import do matplotlib).
+# ---------------------------------------------------------------------------
+
+
+def plot_top_cards(df: pd.DataFrame, n: int = 20, ax: "Axes | None" = None):
+    """Grafico horizontal das top N cartas (barh)."""
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(8, max(4, n * 0.3)))
+    head = df.head(n).iloc[::-1]
+    ax.barh(head["card_name"], head["total_copies"])
+    ax.set_xlabel("Total de copias")
+    ax.set_title(f"Top {n} cartas no meta")
+    return ax
+
+
+def plot_co_occurring_cards(df: pd.DataFrame, n: int = 20, ax: "Axes | None" = None):
+    """Grafico horizontal das top N cartas por co-ocorrencia (%)."""
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(8, max(4, n * 0.3)))
+    head = df.head(n).iloc[::-1]
+    ax.barh(head["card_name"], head["co_occurrence_pct"])
+    ax.set_xlabel("Co-ocorrencia (%)")
+    ax.set_title(f"Top {n} cartas que aparecem junto")
+    return ax
+
+
+def plot_category_split(df_by_deck: pd.DataFrame, top_decks: int = 10):
+    """Stacked bar de categorias por deck (top N arquetipos)."""
+    import matplotlib.pyplot as plt
+
+    pivot = df_by_deck.pivot(
+        index="deck_name", columns="category", values="share_pct"
+    ).fillna(0)
+    totals = pivot.sum(axis=1).sort_values(ascending=False).head(top_decks).index
+    pivot = pivot.loc[totals]
+    ax = pivot.plot(kind="barh", stacked=True, figsize=(9, max(4, top_decks * 0.4)))
+    ax.set_xlabel("Porcentagem (%)")
+    ax.set_title("Distribuicao Pokemon / Treinador / Energia por arquetipo")
+    plt.tight_layout()
+    return ax
+
+
+def plot_deck_share(df: pd.DataFrame, n: int = 10):
+    """Grafico de pizza da participacao dos top N decks."""
+    import matplotlib.pyplot as plt
+
+    head = df.head(n).copy()
+    others = df.iloc[n:]["share_pct"].sum()
+    if others > 0:
+        head = pd.concat(
+            [
+                head,
+                pd.DataFrame(
+                    [{"deck_name": "Outros", "n_players": 0, "share_pct": others}]
+                ),
+            ],
+            ignore_index=True,
+        )
+    fig, ax = plt.subplots(figsize=(7, 7))
+    ax.pie(head["share_pct"], labels=head["deck_name"], autopct="%1.1f%%")
+    ax.set_title("Participacao dos arquetipos no meta")
+    return ax
+
+
+def plot_deck_performance(
+    standings_df: pd.DataFrame,
+    top_n: int = 3,
+    min_decks: int = 5,
+    label_top: int = 10,
+):
+    """Scatter avg_placing_pct vs winrate% (cada ponto = arquetipo).
+
+    Usa percentil (placing/tamanho_torneio) no eixo X para que torneios de
+    tamanhos diferentes sejam comparaveis. Eixo X invertido: esquerda = melhor.
+    Tamanho do ponto proporcional a n_decks (amostra).
+    Rotula os `label_top` arquetipos com maior winrate.
+    """
+    import matplotlib.pyplot as plt
+
+    avg = avg_placement(standings_df, min_decks=min_decks)
+    win = winrate(standings_df, top_n=top_n, min_decks=min_decks)
+    perf = avg.merge(win[["deck_name", "wins", "winrate_pct"]], on="deck_name")
+
+    fig, ax = plt.subplots(figsize=(9, 6))
+    ax.scatter(
+        perf["avg_placing_pct"],
+        perf["winrate_pct"],
+        s=perf["n_decks"] * 3,
+        alpha=0.6,
+    )
+    ax.invert_xaxis()
+    ax.set_xlabel("Classificacao media (% do torneio, esquerda = melhor)")
+    ax.set_ylabel(f"Winrate (% top {top_n})")
+    ax.set_title("Performance dos arquetipos no meta")
+    for _, row in perf.nlargest(label_top, "winrate_pct").iterrows():
+        ax.annotate(
+            row["deck_name"],
+            (row["avg_placing_pct"], row["winrate_pct"]),
+            fontsize=8,
+            xytext=(5, 5),
+            textcoords="offset points",
+        )
+    plt.tight_layout()
+    return ax
+
+
+def plot_placement_distribution(
+    standings_df: pd.DataFrame,
+    top_n_decks: int = 10,
+    min_decks: int = 5,
+    normalized: bool = True,
+):
+    """Boxplot da distribuicao de classificacoes por arquetipo.
+
+    Mostra Q1, mediana, Q3 e whiskers (min/max) para os top N
+    arquetipos por tamanho de amostra. normalized=True usa placing_pct
+    (comparavel entre torneios de tamanhos diferentes); False usa
+    placing absoluto. Eixo X invertido: esquerda = melhor.
+    """
+    import matplotlib.pyplot as plt
+
+    valid = standings_df[standings_df["placing"] > 0].copy()
+    if normalized:
+        tournament_size = valid.groupby("tournament_id")["placing"].transform("size")
+        valid["_metric"] = valid["placing"] / tournament_size * 100
+        xlabel = "Classificacao (% do torneio, esquerda = melhor)"
+    else:
+        valid["_metric"] = valid["placing"].astype(float)
+        xlabel = "Classificacao absoluta (esquerda = melhor)"
+
+    # Top N arquetipos por amostra, depois reordenados pela mediana
+    # (melhor no topo).
+    counts = valid.groupby("deck_name").size()
+    eligible = counts[counts >= min_decks].nlargest(top_n_decks).index
+    subset = valid[valid["deck_name"].isin(eligible)]
+    order = (
+        subset.groupby("deck_name")["_metric"]
+        .median()
+        .sort_values(ascending=False)
+        .index
+    )
+    data = [subset.loc[subset["deck_name"] == d, "_metric"].values for d in order]
+
+    fig, ax = plt.subplots(figsize=(9, max(4, len(order) * 0.4)))
+    ax.boxplot(data, tick_labels=list(order), orientation="horizontal")
+    ax.invert_xaxis()
+    ax.set_xlabel(xlabel)
+    ax.set_title("Distribuicao de classificacoes por arquetipo (Q1-mediana-Q3)")
+    plt.tight_layout()
+    return ax

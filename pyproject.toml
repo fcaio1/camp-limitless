@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "camp-limitless"
+version = "0.1.0"
+description = "Analise do metagame do Pokemon TCG via API do Limitless"
+readme = "README.md"
+requires-python = ">=3.13"
+authors = [{ name = "Caio Fernando" }]
+dependencies = [
+    "requests>=2.31",
+    "python-dotenv>=1.0",
+    "pandas>=2.2",
+    "pyarrow>=15.0",
+    "matplotlib>=3.10",
+    "seaborn>=0.13",
+    "jupyter>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "responses>=0.25",
+    "black>=24.0",
+    "flake8>=7.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["limitless*"]
+exclude = ["tests*", "notebooks*", "cache*"]
+
+[tool.black]
+line-length = 88
+target-version = ["py313"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v --cov=limitless --cov-report=term-missing"
+
+[tool.coverage.run]
+source = ["limitless"]
+omit = ["*/tests/*"]
+
+[tool.coverage.report]
+fail_under = 80
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+]

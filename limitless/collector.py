@@ -1,0 +1,288 @@
+"""Orquestrador: lista torneios, busca standings, monta DataFrames."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from limitless.cache import JsonCache, write_dataframe
+from limitless.client import LimitlessClient
+from limitless.models import CardEntry
+
+logger = logging.getLogger(__name__)
+
+TOURNAMENTS_LIST_TTL = 60 * 10  # 10 minutos
+DECK_SECTION_TO_CATEGORY = {
+    "pokemon": "Pokemon",
+    "trainer": "Trainer",
+    "energy": "Energy",
+}
+
+
+@dataclass
+class CollectFilters:
+    """Filtros para selecionar torneios.
+
+    formats: tupla de formatos aceitos (match case-insensitive). Default
+    e ('STANDARD',) — o formato competitivo principal do Pokemon TCG.
+    Use formats=() para nao filtrar por formato.
+    """
+
+    min_date: date | None = None
+    min_players: int = 0
+    max_tournaments: int | None = None
+    formats: tuple[str, ...] = ("STANDARD",)
+    game: str = "PTCG"
+    page_size: int = 50
+
+
+@dataclass
+class CollectedData:
+    """Saida da coleta: tres DataFrames no formato tidy."""
+
+    tournaments_df: pd.DataFrame
+    standings_df: pd.DataFrame
+    cards_df: pd.DataFrame
+
+
+def parse_decklist(decklist: dict | list | None) -> list[CardEntry]:
+    """Converte o decklist da API em lista de CardEntry.
+
+    Aceita dois formatos:
+    - dict com chaves 'pokemon'/'trainer'/'energy' (Pokemon TCG).
+    - lista plana de cartas (categoria fica 'Unknown').
+    """
+    if not decklist:
+        return []
+    if isinstance(decklist, list):
+        return [_card_from_dict(c, "Unknown") for c in decklist]
+
+    cards: list[CardEntry] = []
+    for section, items in decklist.items():
+        category = DECK_SECTION_TO_CATEGORY.get(section.lower(), "Unknown")
+        if not isinstance(items, list):
+            continue
+        cards.extend(_card_from_dict(c, category) for c in items)
+    return cards
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    """Converte para int tolerando None / strings invalidas."""
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _card_from_dict(raw: dict[str, Any], category: str) -> CardEntry:
+    return CardEntry(
+        name=str(raw.get("name", "")),
+        set=str(raw.get("set", "")),
+        number=str(raw.get("number", "")),
+        count=_safe_int(raw.get("count"), default=1),
+        category=category,
+    )
+
+
+def collect_recent(
+    client: LimitlessClient,
+    filters: CollectFilters,
+    cache_dir: Path | None = None,
+) -> CollectedData:
+    """Coleta torneios recentes e retorna 3 DataFrames.
+
+    Args:
+        client: Cliente HTTP ja autenticado.
+        filters: Filtros de selecao (data, jogadores, quantidade).
+        cache_dir: Se fornecido, cacheia standings em JSON e salva
+            DataFrames finais em Parquet.
+    """
+    cache = JsonCache(cache_dir) if cache_dir else None
+
+    tournaments = _list_filtered_tournaments(client, filters, cache)
+    if filters.max_tournaments is not None:
+        tournaments = tournaments[: filters.max_tournaments]
+
+    rows_tournaments: list[dict[str, Any]] = []
+    rows_standings: list[dict[str, Any]] = []
+    rows_cards: list[dict[str, Any]] = []
+
+    for tour in tournaments:
+        standings = _fetch_standings_cached(client, tour["id"], cache)
+        if not standings:
+            logger.info("Torneio %s sem standings; pulando.", tour["id"])
+            continue
+        rows_tournaments.append(_tournament_row(tour))
+        for st in standings:
+            _accumulate_standing(tour["id"], st, rows_standings, rows_cards)
+
+    data = CollectedData(
+        tournaments_df=pd.DataFrame(rows_tournaments),
+        standings_df=pd.DataFrame(rows_standings),
+        cards_df=pd.DataFrame(rows_cards),
+    )
+
+    if cache_dir is not None:
+        _persist_dataframes(data, Path(cache_dir))
+
+    return data
+
+
+def _list_filtered_tournaments(
+    client: LimitlessClient,
+    filters: CollectFilters,
+    cache: JsonCache | None = None,
+) -> list[dict[str, Any]]:
+    """Pagina /tournaments e filtra por data, min_players e formato.
+
+    Quando ha exatamente 1 formato, empurra como query param (server-side)
+    para reduzir trafego e pagina menos. Cada pagina e cacheada por 10 min
+    para reaproveitar entre execucoes consecutivas (evita rate limit).
+    """
+    server_format = filters.formats[0] if len(filters.formats) == 1 else None
+    collected: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        batch = _fetch_tournaments_page_cached(
+            client, filters.game, filters.page_size, page, server_format, cache
+        )
+        if not batch:
+            break
+        collected.extend(batch)
+        if len(batch) < filters.page_size:
+            break
+        page += 1
+        if filters.max_tournaments and len(collected) >= filters.max_tournaments * 3:
+            break
+
+    return [t for t in collected if _passes_filters(t, filters)]
+
+
+def _fetch_tournaments_page_cached(
+    client: LimitlessClient,
+    game: str,
+    limit: int,
+    page: int,
+    server_format: str | None,
+    cache: JsonCache | None,
+) -> list[dict[str, Any]]:
+    """Cacheia cada pagina de /tournaments por TOURNAMENTS_LIST_TTL segundos."""
+    cache_key = f"tournaments:{game}:{server_format or 'ALL'}:p{page}:l{limit}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    batch = client.list_tournaments(
+        game=game, limit=limit, page=page, format=server_format
+    )
+    if cache is not None and batch:
+        cache.set(cache_key, batch, ttl_seconds=TOURNAMENTS_LIST_TTL)
+    return batch
+
+
+def _passes_filters(tour: dict[str, Any], filters: CollectFilters) -> bool:
+    if _safe_int(tour.get("players")) < filters.min_players:
+        return False
+    if filters.min_date and _parse_date(tour.get("date")) < filters.min_date:
+        return False
+    if filters.formats:
+        allowed = {f.upper() for f in filters.formats}
+        if (tour.get("format") or "").upper() not in allowed:
+            return False
+    return True
+
+
+def _parse_date(raw: Any) -> date:
+    if isinstance(raw, date):
+        return raw
+    if not raw:
+        return date.min
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).date()
+    except ValueError:
+        return date.min
+
+
+def _fetch_standings_cached(
+    client: LimitlessClient,
+    tournament_id: str,
+    cache: JsonCache | None,
+) -> list[dict[str, Any]]:
+    """Busca standings com cache (torneios sao imutaveis -> sem TTL)."""
+    cache_key = f"standings:{tournament_id}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    standings = client.tournament_standings(tournament_id)
+    if cache is not None and standings:
+        cache.set(cache_key, standings)
+    return standings
+
+
+def _tournament_row(tour: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": tour["id"],
+        "name": tour.get("name", ""),
+        "date": _parse_date(tour.get("date")),
+        "players": _safe_int(tour.get("players")),
+        "format": tour.get("format", ""),
+    }
+
+
+def _accumulate_standing(
+    tournament_id: str,
+    standing: dict[str, Any],
+    rows_standings: list[dict[str, Any]],
+    rows_cards: list[dict[str, Any]],
+) -> None:
+    """Adiciona uma linha em standings e N linhas (1/carta) em cards."""
+    deck = standing.get("deck") or {}
+    deck_name = deck.get("name", "Unknown")
+    deck_id = deck.get("id", "unknown")
+    player = standing.get("player") or standing.get("name", "")
+    placing = _safe_int(standing.get("placing"))
+    record = standing.get("record") or {}
+
+    rows_standings.append(
+        {
+            "tournament_id": tournament_id,
+            "player": player,
+            "placing": placing,
+            "wins": _safe_int(record.get("wins")),
+            "losses": _safe_int(record.get("losses")),
+            "ties": _safe_int(record.get("ties")),
+            "deck_id": deck_id,
+            "deck_name": deck_name,
+        }
+    )
+    for card in parse_decklist(standing.get("decklist")):
+        rows_cards.append(
+            {
+                "tournament_id": tournament_id,
+                "player": player,
+                "placing": placing,
+                "deck_id": deck_id,
+                "deck_name": deck_name,
+                "card_name": card.name,
+                "card_set": card.set,
+                "card_number": card.number,
+                "count": card.count,
+                "category": card.category,
+            }
+        )
+
+
+def _persist_dataframes(data: CollectedData, cache_dir: Path) -> None:
+    write_dataframe(data.tournaments_df, cache_dir / "tournaments.parquet")
+    write_dataframe(data.standings_df, cache_dir / "standings.parquet")
+    write_dataframe(data.cards_df, cache_dir / "cards.parquet")

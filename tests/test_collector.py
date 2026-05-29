@@ -1,0 +1,301 @@
+"""Testes para limitless.collector."""
+
+from datetime import date
+from unittest.mock import MagicMock
+
+from limitless.collector import (
+    CollectFilters,
+    collect_recent,
+    parse_decklist,
+)
+
+
+def _tournament(
+    tid: str = "t1",
+    players: int = 100,
+    dt: str = "2026-05-01",
+    fmt: str = "STANDARD",
+) -> dict:
+    return {
+        "id": tid,
+        "name": f"Tour {tid}",
+        "date": dt,
+        "players": players,
+        "format": fmt,
+    }
+
+
+def _standing(
+    player: str = "p1",
+    placing: int = 1,
+    deck_name: str = "Charizard ex",
+    decklist: dict | list | None = None,
+) -> dict:
+    return {
+        "player": player,
+        "placing": placing,
+        "record": {"wins": 8, "losses": 1, "ties": 0},
+        "deck": {"id": deck_name.lower().replace(" ", "-"), "name": deck_name},
+        "decklist": decklist
+        or {
+            "pokemon": [
+                {"count": 4, "name": "Charizard ex", "set": "OBF", "number": "125"}
+            ],
+            "trainer": [{"count": 4, "name": "Iono", "set": "PAL", "number": "185"}],
+            "energy": [
+                {"count": 8, "name": "Fire Energy", "set": "SVE", "number": "10"}
+            ],
+        },
+    }
+
+
+def test_parse_decklist_structured_format():
+    """Decklist com chaves pokemon/trainer/energy e parseado com categoria."""
+    decklist = {
+        "pokemon": [{"count": 4, "name": "X", "set": "S", "number": "1"}],
+        "trainer": [{"count": 2, "name": "Y", "set": "S", "number": "2"}],
+        "energy": [{"count": 8, "name": "Z", "set": "S", "number": "3"}],
+    }
+
+    cards = parse_decklist(decklist)
+
+    assert len(cards) == 3
+    cats = {c.name: c.category for c in cards}
+    assert cats == {"X": "Pokemon", "Y": "Trainer", "Z": "Energy"}
+
+
+def test_parse_decklist_flat_list_unknown_category():
+    """Lista plana: categoria fica Unknown."""
+    decklist = [{"count": 4, "name": "Iono", "set": "PAL", "number": "185"}]
+
+    cards = parse_decklist(decklist)
+
+    assert len(cards) == 1
+    assert cards[0].category == "Unknown"
+
+
+def test_parse_decklist_handles_missing_fields():
+    """Campos ausentes nao quebram o parser."""
+    decklist = {"pokemon": [{"count": 1, "name": "X"}]}
+
+    cards = parse_decklist(decklist)
+
+    assert cards[0].set == ""
+    assert cards[0].number == ""
+
+
+def test_collect_recent_filters_by_min_players():
+    """Torneios abaixo de min_players sao excluidos."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [
+        _tournament("t1", players=200),
+        _tournament("t2", players=30),
+    ]
+    client.tournament_standings.return_value = [_standing()]
+
+    data = collect_recent(
+        client,
+        CollectFilters(min_players=64),
+        cache_dir=None,
+    )
+
+    assert len(data.tournaments_df) == 1
+    assert data.tournaments_df.iloc[0]["id"] == "t1"
+
+
+def test_collect_recent_filters_by_min_date():
+    """Torneios anteriores a min_date sao excluidos."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [
+        _tournament("t1", dt="2026-05-01"),
+        _tournament("t2", dt="2026-04-01"),
+    ]
+    client.tournament_standings.return_value = [_standing()]
+
+    data = collect_recent(
+        client,
+        CollectFilters(min_date=date(2026, 4, 15)),
+        cache_dir=None,
+    )
+
+    assert len(data.tournaments_df) == 1
+    assert data.tournaments_df.iloc[0]["id"] == "t1"
+
+
+def test_collect_recent_respects_max_tournaments():
+    """max_tournaments limita quantos torneios coletar."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [
+        _tournament("t1"),
+        _tournament("t2"),
+        _tournament("t3"),
+    ]
+    client.tournament_standings.return_value = [_standing()]
+
+    data = collect_recent(client, CollectFilters(max_tournaments=2), cache_dir=None)
+
+    assert len(data.tournaments_df) == 2
+
+
+def test_collect_recent_builds_cards_df_with_one_row_per_card():
+    """cards_df no formato tidy: 1 linha por (torneio, jogador, carta)."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [
+        _standing("p1", placing=1),
+        _standing("p2", placing=2),
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert len(data.cards_df) == 6  # 2 jogadores x 3 cartas cada
+    cols = set(data.cards_df.columns)
+    assert {
+        "tournament_id",
+        "player",
+        "placing",
+        "deck_name",
+        "card_name",
+        "category",
+        "count",
+    }.issubset(cols)
+
+
+def test_collect_recent_handles_null_placing_and_record():
+    """Jogadores que dropam vem com placing/record/players nulos na API."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [
+        {
+            "id": "t1",
+            "name": "T",
+            "date": "2026-05-01",
+            "players": None,
+            "format": "STANDARD",
+        }
+    ]
+    client.tournament_standings.return_value = [
+        {
+            "player": "p1",
+            "placing": None,
+            "record": None,
+            "deck": None,
+            "decklist": None,
+        },
+        {
+            "player": "p2",
+            "placing": 1,
+            "record": {"wins": None, "losses": 2, "ties": 0},
+            "deck": {"id": "x", "name": "X"},
+            "decklist": [{"count": None, "name": "Iono", "set": "P", "number": "1"}],
+        },
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert len(data.standings_df) == 2
+    assert data.standings_df.iloc[0]["placing"] == 0  # dropado vira 0
+    assert data.standings_df.iloc[1]["wins"] == 0  # wins None vira 0
+    assert data.tournaments_df.iloc[0]["players"] == 0
+
+
+def test_collect_recent_skips_tournaments_without_standings():
+    """Torneio sem standings (lista vazia) nao quebra a coleta."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1"), _tournament("t2")]
+    client.tournament_standings.side_effect = [[], [_standing()]]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert len(data.tournaments_df) == 1  # so o que teve standings
+    assert data.tournaments_df.iloc[0]["id"] == "t2"
+
+
+def test_collect_recent_persists_parquet_when_cache_dir_set(tmp_path):
+    """Quando cache_dir e dado, persiste os 3 DataFrames em Parquet."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament()]
+    client.tournament_standings.return_value = [_standing()]
+
+    collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+
+    assert (tmp_path / "tournaments.parquet").exists()
+    assert (tmp_path / "standings.parquet").exists()
+    assert (tmp_path / "cards.parquet").exists()
+
+
+def test_collect_recent_defaults_to_standard_format():
+    """Por default, so torneios com format STANDARD entram."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [
+        _tournament("t1", fmt="STANDARD"),
+        _tournament("t2", fmt="EXPANDED"),
+    ]
+    client.tournament_standings.return_value = [_standing()]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert list(data.tournaments_df["id"]) == ["t1"]
+
+
+def test_collect_recent_format_match_is_case_insensitive():
+    """API as vezes devolve 'Standard', filtro nao deve falhar por caso."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1", fmt="Standard")]
+    client.tournament_standings.return_value = [_standing()]
+
+    data = collect_recent(client, CollectFilters(formats=("STANDARD",)), cache_dir=None)
+
+    assert len(data.tournaments_df) == 1
+
+
+def test_collect_recent_pushes_single_format_to_api():
+    """Com 1 formato, o filtro vai como query param (server-side)."""
+    client = MagicMock()
+    client.list_tournaments.return_value = []
+
+    collect_recent(client, CollectFilters(formats=("STANDARD",)), cache_dir=None)
+
+    _, kwargs = client.list_tournaments.call_args
+    assert kwargs.get("format") == "STANDARD"
+
+
+def test_collect_recent_empty_formats_does_not_filter():
+    """formats=() = sem filtro de formato (qualquer tipo passa)."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [
+        _tournament("t1", fmt="STANDARD"),
+        _tournament("t2", fmt="EXPANDED"),
+    ]
+    client.tournament_standings.return_value = [_standing()]
+
+    data = collect_recent(client, CollectFilters(formats=()), cache_dir=None)
+
+    assert len(data.tournaments_df) == 2
+
+
+def test_collect_recent_uses_cache_for_standings(tmp_path):
+    """Standings cacheados nao chamam a API novamente."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing()]
+
+    collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+    client.tournament_standings.reset_mock()
+
+    collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+
+    client.tournament_standings.assert_not_called()
+
+
+def test_collect_recent_caches_tournament_list(tmp_path):
+    """Re-execucao consecutiva nao bate /tournaments dnv (evita rate limit)."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing()]
+
+    collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+    client.list_tournaments.reset_mock()
+
+    collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+
+    client.list_tournaments.assert_not_called()
