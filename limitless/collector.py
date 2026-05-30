@@ -17,6 +17,11 @@ from limitless.models import CardEntry
 logger = logging.getLogger(__name__)
 
 TOURNAMENTS_LIST_TTL = 60 * 10  # 10 minutos
+# Torneios com data <= RECENT_TOURNAMENT_DAYS atras podem ter sido coletados
+# em andamento — seus standings/pairings recebem TTL curto pra refrescar em vez
+# de congelar dados parciais pra sempre. Mais antigos sao imutaveis (sem TTL).
+RECENT_TOURNAMENT_DAYS = 2
+RECENT_RESULTS_TTL = 60 * 60  # 1 hora
 DECK_SECTION_TO_CATEGORY = {
     "pokemon": "Pokemon",
     "trainer": "Trainer",
@@ -31,9 +36,13 @@ class CollectFilters:
     formats: tupla de formatos aceitos (match case-insensitive). Default
     e ('STANDARD',) — o formato competitivo principal do Pokemon TCG.
     Use formats=() para nao filtrar por formato.
+
+    max_date: exclui torneios com data depois desta — util pra evitar
+    coletar torneios do proprio dia, que podem estar em andamento.
     """
 
     min_date: date | None = None
+    max_date: date | None = None
     min_players: int = 0
     max_tournaments: int | None = None
     formats: tuple[str, ...] = ("STANDARD",)
@@ -116,8 +125,10 @@ def collect_recent(
     rows_cards: list[dict[str, Any]] = []
     rows_matches: list[dict[str, Any]] = []
 
+    today = date.today()
     for tour in tournaments:
-        standings = _fetch_standings_cached(client, tour["id"], cache)
+        ttl = _cache_ttl_for(tour, today)
+        standings = _fetch_standings_cached(client, tour["id"], cache, ttl)
         if not standings:
             logger.info("Torneio %s sem standings; pulando.", tour["id"])
             continue
@@ -126,7 +137,7 @@ def collect_recent(
             _accumulate_standing(tour["id"], st, rows_standings, rows_cards)
 
         player_to_deck = _player_to_deck(standings)
-        pairings = _fetch_pairings_cached(client, tour["id"], cache)
+        pairings = _fetch_pairings_cached(client, tour["id"], cache, ttl)
         for pairing in pairings:
             _accumulate_match(tour["id"], pairing, player_to_deck, rows_matches)
 
@@ -201,6 +212,8 @@ def _passes_filters(tour: dict[str, Any], filters: CollectFilters) -> bool:
         return False
     if filters.min_date and _parse_date(tour.get("date")) < filters.min_date:
         return False
+    if filters.max_date and _parse_date(tour.get("date")) > filters.max_date:
+        return False
     if filters.formats:
         allowed = {f.upper() for f in filters.formats}
         if (tour.get("format") or "").upper() not in allowed:
@@ -219,12 +232,24 @@ def _parse_date(raw: Any) -> date:
         return date.min
 
 
+def _cache_ttl_for(tour: dict[str, Any], today: date) -> int | None:
+    """TTL pro cache de standings/pairings conforme a recencia do torneio.
+
+    Recentes (<= RECENT_TOURNAMENT_DAYS) podem ter sido coletados em
+    andamento -> TTL curto pra refrescar. Antigos sao imutaveis -> None.
+    """
+    age = (today - _parse_date(tour.get("date"))).days
+    return RECENT_RESULTS_TTL if age <= RECENT_TOURNAMENT_DAYS else None
+
+
 def _fetch_standings_cached(
     client: LimitlessClient,
     tournament_id: str,
     cache: JsonCache | None,
+    ttl_seconds: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Busca standings com cache (torneios sao imutaveis -> sem TTL)."""
+    """Busca standings com cache. ttl_seconds=None => nunca expira (torneio
+    antigo, imutavel); curto pros recentes (ver _cache_ttl_for)."""
     cache_key = f"standings:{tournament_id}"
     if cache is not None:
         cached = cache.get(cache_key)
@@ -233,7 +258,7 @@ def _fetch_standings_cached(
 
     standings = client.tournament_standings(tournament_id)
     if cache is not None and standings:
-        cache.set(cache_key, standings)
+        cache.set(cache_key, standings, ttl_seconds=ttl_seconds)
     return standings
 
 
@@ -241,8 +266,10 @@ def _fetch_pairings_cached(
     client: LimitlessClient,
     tournament_id: str,
     cache: JsonCache | None,
+    ttl_seconds: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Busca pairings com cache (torneios sao imutaveis -> sem TTL)."""
+    """Busca pairings com cache. ttl_seconds=None => nunca expira (torneio
+    antigo, imutavel); curto pros recentes (ver _cache_ttl_for)."""
     cache_key = f"pairings:{tournament_id}"
     if cache is not None:
         cached = cache.get(cache_key)
@@ -251,7 +278,7 @@ def _fetch_pairings_cached(
 
     pairings = client.tournament_pairings(tournament_id)
     if cache is not None and pairings:
-        cache.set(cache_key, pairings)
+        cache.set(cache_key, pairings, ttl_seconds=ttl_seconds)
     return pairings
 
 

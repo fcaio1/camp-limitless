@@ -1,13 +1,24 @@
 """Testes para limitless.collector."""
 
-from datetime import date
+import hashlib
+import json
+from datetime import date, timedelta
 from unittest.mock import MagicMock
 
 from limitless.collector import (
+    RECENT_RESULTS_TTL,
+    RECENT_TOURNAMENT_DAYS,
     CollectFilters,
     collect_recent,
     parse_decklist,
 )
+
+
+def _cache_ttl(cache_dir, key: str):
+    """Le o ttl_seconds gravado pro cache (espelha o keying de cache.py)."""
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    envelope = json.loads((cache_dir / f"{digest}.json").read_text(encoding="utf-8"))
+    return envelope["ttl_seconds"]
 
 
 def _tournament(
@@ -136,6 +147,25 @@ def test_collect_recent_filters_by_min_date():
 
     assert len(data.tournaments_df) == 1
     assert data.tournaments_df.iloc[0]["id"] == "t1"
+
+
+def test_collect_recent_filters_by_max_date():
+    """Torneios depois de max_date sao excluidos (evita coletar em andamento)."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.list_tournaments.return_value = [
+        _tournament("t1", dt="2026-05-01"),
+        _tournament("t2", dt="2026-05-20"),
+    ]
+    client.tournament_standings.return_value = [_standing()]
+
+    data = collect_recent(
+        client,
+        CollectFilters(max_date=date(2026, 5, 10)),
+        cache_dir=None,
+    )
+
+    assert list(data.tournaments_df["id"]) == ["t1"]
 
 
 def test_collect_recent_respects_max_tournaments():
@@ -364,3 +394,35 @@ def test_collect_recent_caches_tournament_list(tmp_path):
     collect_recent(client, CollectFilters(), cache_dir=tmp_path)
 
     client.list_tournaments.assert_not_called()
+
+
+def test_collect_recent_caches_recent_results_with_short_ttl(tmp_path):
+    """Torneio no limite de recencia: standings e pairings ganham TTL curto.
+
+    Recente pode ter sido coletado em andamento, entao o cache precisa
+    expirar pra refrescar (em vez de congelar dados parciais pra sempre).
+    """
+    recent = (date.today() - timedelta(days=RECENT_TOURNAMENT_DAYS)).isoformat()
+    client = MagicMock()
+    client.tournament_pairings.return_value = [_pairing()]
+    client.list_tournaments.return_value = [_tournament("t1", dt=recent)]
+    client.tournament_standings.return_value = [_standing()]
+
+    collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+
+    assert _cache_ttl(tmp_path, "standings:t1") == RECENT_RESULTS_TTL
+    assert _cache_ttl(tmp_path, "pairings:t1") == RECENT_RESULTS_TTL
+
+
+def test_collect_recent_caches_old_results_permanently(tmp_path):
+    """Torneio antigo e imutavel: cache sem TTL (None = nunca expira)."""
+    old = (date.today() - timedelta(days=RECENT_TOURNAMENT_DAYS + 1)).isoformat()
+    client = MagicMock()
+    client.tournament_pairings.return_value = [_pairing()]
+    client.list_tournaments.return_value = [_tournament("t1", dt=old)]
+    client.tournament_standings.return_value = [_standing()]
+
+    collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+
+    assert _cache_ttl(tmp_path, "standings:t1") is None
+    assert _cache_ttl(tmp_path, "pairings:t1") is None
