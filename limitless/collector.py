@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -152,6 +153,28 @@ def collect_recent(
         _persist_dataframes(data, Path(cache_dir))
 
     return data
+
+
+def clear_results_cache(cache_dir: Path, tournament_ids: Iterable[str]) -> int:
+    """Remove standings e pairings cacheados dos torneios informados.
+
+    Util pra forcar re-coleta de torneios recentes — ex: os que foram
+    cacheados ainda em andamento, antes da regra de TTL por recencia. Na
+    proxima coleta eles sao buscados de novo (ja com o TTL certo).
+
+    Args:
+        cache_dir: diretorio do cache (settings.cache_dir).
+        tournament_ids: ids dos torneios a limpar.
+
+    Retorna o numero de entradas removidas (standings + pairings).
+    """
+    cache = JsonCache(cache_dir)
+    removed = 0
+    for tid in tournament_ids:
+        for kind in ("standings", "pairings"):
+            if cache.delete(f"{kind}:{tid}"):
+                removed += 1
+    return removed
 
 
 def _list_filtered_tournaments(

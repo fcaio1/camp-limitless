@@ -5,10 +5,12 @@ import json
 from datetime import date, timedelta
 from unittest.mock import MagicMock
 
+from limitless.cache import JsonCache
 from limitless.collector import (
     RECENT_RESULTS_TTL,
     RECENT_TOURNAMENT_DAYS,
     CollectFilters,
+    clear_results_cache,
     collect_recent,
     parse_decklist,
 )
@@ -426,3 +428,25 @@ def test_collect_recent_caches_old_results_permanently(tmp_path):
 
     assert _cache_ttl(tmp_path, "standings:t1") is None
     assert _cache_ttl(tmp_path, "pairings:t1") is None
+
+
+def test_clear_results_cache_removes_standings_and_pairings(tmp_path):
+    """Limpa standings+pairings dos torneios dados; mantem os demais."""
+    cache = JsonCache(tmp_path)
+    for tid in ("t1", "t2"):
+        cache.set(f"standings:{tid}", [{"player": "p"}])
+        cache.set(f"pairings:{tid}", [{"player1": "p"}])
+
+    removed = clear_results_cache(tmp_path, ["t1"])
+
+    assert removed == 2  # standings:t1 + pairings:t1
+    assert cache.get("standings:t1") is None
+    assert cache.get("pairings:t1") is None
+    assert cache.get("standings:t2") is not None  # t2 intacto
+
+
+def test_clear_results_cache_ignores_missing(tmp_path):
+    """Limpar torneio sem cache nao quebra (conta so o que removeu)."""
+    removed = clear_results_cache(tmp_path, ["inexistente"])
+
+    assert removed == 0

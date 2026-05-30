@@ -61,6 +61,19 @@ def test_cache_get_corrupted_file_returns_none(cache, tmp_path):
     assert cache.get("k") is None
 
 
+def test_cache_delete_removes_entry(cache):
+    """delete remove a entrada e retorna True."""
+    cache.set("k", {"v": 1})
+
+    assert cache.delete("k") is True
+    assert cache.get("k") is None
+
+
+def test_cache_delete_missing_returns_false(cache):
+    """Deletar chave inexistente retorna False (sem erro)."""
+    assert cache.delete("nao-existe") is False
+
+
 def test_write_and_read_dataframe(tmp_path):
     df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
     path = tmp_path / "test.parquet"

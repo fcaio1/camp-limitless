@@ -50,6 +50,18 @@ class JsonCache:
             logger.error("Falha ao escrever cache %s: %s", path, exc)
             raise
 
+    def delete(self, key: str) -> bool:
+        """Remove a entrada do cache. Retorna True se existia, False se nao."""
+        path = self._path_for(key)
+        try:
+            path.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            logger.error("Falha ao remover cache %s: %s", path, exc)
+            raise
+
     def _path_for(self, key: str) -> Path:
         digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
         return self._dir / f"{digest}.json"
