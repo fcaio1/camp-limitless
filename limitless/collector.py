@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import requests
 
 from limitless.cache import JsonCache, write_dataframe
 from limitless.client import LimitlessClient
@@ -53,12 +54,17 @@ class CollectFilters:
 
 @dataclass
 class CollectedData:
-    """Saida da coleta: quatro DataFrames no formato tidy."""
+    """Saida da coleta: quatro DataFrames no formato tidy.
+
+    complete=False sinaliza que a API falhou no meio do loop e a coleta parou
+    cedo (parcial). Re-rodar collect_recent retoma do cache de onde parou.
+    """
 
     tournaments_df: pd.DataFrame
     standings_df: pd.DataFrame
     cards_df: pd.DataFrame
     matches_df: pd.DataFrame
+    complete: bool = True
 
 
 def parse_decklist(decklist: dict | list | None) -> list[CardEntry]:
@@ -127,9 +133,33 @@ def collect_recent(
     rows_matches: list[dict[str, Any]] = []
 
     today = date.today()
-    for tour in tournaments:
+    complete = True
+    total = len(tournaments)
+    for index, tour in enumerate(tournaments):
         ttl = _cache_ttl_for(tour, today)
-        standings = _fetch_standings_cached(client, tour["id"], cache, ttl)
+        # Busca (falivel) separada da acumulacao (pura): se a API errar, paramos
+        # ANTES de acumular qualquer linha desse torneio, deixando o parcial
+        # atomico (o torneio que falhou fica inteiro de fora; a proxima execucao
+        # o processa por completo, com os anteriores ja vindo do cache).
+        try:
+            standings = _fetch_standings_cached(client, tour["id"], cache, ttl)
+            pairings = (
+                _fetch_pairings_cached(client, tour["id"], cache, ttl)
+                if standings
+                else []
+            )
+        except requests.RequestException as exc:
+            logger.error(
+                "Erro na API no torneio %s (%d/%d coletados). Parcial salvo; "
+                "re-rode pra continuar de onde parou. Causa: %s",
+                tour["id"],
+                index,
+                total,
+                exc,
+            )
+            complete = False
+            break
+
         if not standings:
             logger.info("Torneio %s sem standings; pulando.", tour["id"])
             continue
@@ -138,7 +168,6 @@ def collect_recent(
             _accumulate_standing(tour["id"], st, rows_standings, rows_cards)
 
         player_to_deck = _player_to_deck(standings)
-        pairings = _fetch_pairings_cached(client, tour["id"], cache, ttl)
         for pairing in pairings:
             _accumulate_match(tour["id"], pairing, player_to_deck, rows_matches)
 
@@ -147,6 +176,7 @@ def collect_recent(
         standings_df=pd.DataFrame(rows_standings),
         cards_df=pd.DataFrame(rows_cards),
         matches_df=pd.DataFrame(rows_matches),
+        complete=complete,
     )
 
     if cache_dir is not None:

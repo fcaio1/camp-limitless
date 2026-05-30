@@ -5,6 +5,8 @@ import json
 from datetime import date, timedelta
 from unittest.mock import MagicMock
 
+import requests
+
 from limitless.cache import JsonCache
 from limitless.collector import (
     RECENT_RESULTS_TTL,
@@ -448,6 +450,75 @@ def test_collect_recent_caches_old_results_permanently(tmp_path):
 
     assert _cache_ttl(tmp_path, "standings:t1") is None
     assert _cache_ttl(tmp_path, "pairings:t1") is None
+
+
+def test_collect_recent_complete_true_on_success():
+    """Coleta sem erro de API marca complete=True."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing()]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert data.complete is True
+
+
+def test_collect_recent_returns_partial_on_api_error():
+    """Erro na API no meio do loop: retorna parcial sem levantar, complete=False."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.list_tournaments.return_value = [_tournament("t1"), _tournament("t2")]
+    client.tournament_standings.side_effect = [
+        [_standing()],
+        requests.HTTPError("429"),
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert data.complete is False
+    assert list(data.tournaments_df["id"]) == ["t1"]  # t2 (que falhou) fica de fora
+
+
+def test_collect_recent_persists_partial_on_api_error(tmp_path):
+    """Mesmo parcial, os Parquets sao escritos (pra inspecao/analise imediata)."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.list_tournaments.return_value = [_tournament("t1"), _tournament("t2")]
+    client.tournament_standings.side_effect = [
+        [_standing()],
+        requests.HTTPError("429"),
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+
+    assert data.complete is False
+    assert (tmp_path / "tournaments.parquet").exists()
+    assert (tmp_path / "standings.parquet").exists()
+    assert (tmp_path / "cards.parquet").exists()
+    assert (tmp_path / "matches.parquet").exists()
+
+
+def test_collect_recent_resumes_from_cache_after_error(tmp_path):
+    """Re-execucao apos parcial retoma do cache: t1 vem cacheado, t2 completa."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.list_tournaments.return_value = [_tournament("t1"), _tournament("t2")]
+    client.tournament_standings.side_effect = [
+        [_standing("p1")],  # run 1: t1 ok (cacheia)
+        requests.HTTPError("429"),  # run 1: t2 falha -> para
+        [_standing("p2")],  # run 2: t2 agora retorna (t1 vem do cache)
+    ]
+
+    first = collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+    assert first.complete is False
+    client.tournament_standings.reset_mock()
+
+    second = collect_recent(client, CollectFilters(), cache_dir=tmp_path)
+
+    assert second.complete is True
+    assert set(second.tournaments_df["id"]) == {"t1", "t2"}
+    assert client.tournament_standings.call_count == 1  # so t2; t1 veio do cache
 
 
 def test_clear_results_cache_removes_standings_and_pairings(tmp_path):
