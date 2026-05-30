@@ -228,9 +228,9 @@ def standings_df() -> pd.DataFrame:
         ("t1", "p12", 1, "Lugia VSTAR"),
         ("t2", "p13", 1, "Lugia VSTAR"),
     ]
-    return pd.DataFrame(
-        rows, columns=["tournament_id", "player", "placing", "deck_name"]
-    )
+    df = pd.DataFrame(rows, columns=["tournament_id", "player", "placing", "deck_name"])
+    df["drop"] = 0  # todos foram ate o fim (sentinela: 0 = nao dropou)
+    return df
 
 
 def test_avg_placement_basic(standings_df):
@@ -285,6 +285,29 @@ def test_avg_placement_empty():
     ]
 
 
+def test_avg_placement_excludes_dropped_players():
+    """Jogadores que dropparam (drop>0) saem da media; o denominador mantem
+    o campo completo (placing>0 inclui o dropado)."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 0),
+        ("t1", "p3", 3, "Deck A", 0),
+        ("t1", "p4", 4, "Deck A", 2),  # dropou na rodada 2
+    ]
+    df = pd.DataFrame(
+        rows, columns=["tournament_id", "player", "placing", "deck_name", "drop"]
+    )
+
+    result = avg_placement(df, min_decks=1)
+    deck = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    assert deck["n_decks"] == 3  # dropado fora da agregacao
+    assert deck["avg_placing"] == pytest.approx(2.0)  # mean(1,2,3), sem o 4
+    # Denominador = 4 (campo completo): pct = mean(25,50,75) = 50.
+    # Se normalizasse so por finishers (3): mean(33.3,66.7,100) = 66.7.
+    assert deck["avg_placing_pct"] == pytest.approx(50.0)
+
+
 def test_winrate_top_3_default(standings_df):
     """Win = placing <= 3. Dragapult: 4/5 = 80%, Charizard: 2/6 = 33.3%."""
     result = winrate(standings_df)
@@ -317,6 +340,25 @@ def test_winrate_empty():
     result = winrate(empty)
     assert result.empty
     assert list(result.columns) == ["deck_name", "n_decks", "wins", "winrate_pct"]
+
+
+def test_winrate_excludes_dropped_players():
+    """Dropado com placing em top_n nao conta como vitoria nem como deck."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),  # win
+        ("t1", "p2", 2, "Deck A", 3),  # dropou; placing 2 (top3) NAO conta
+        ("t1", "p3", 5, "Deck A", 0),  # nao-win
+    ]
+    df = pd.DataFrame(
+        rows, columns=["tournament_id", "player", "placing", "deck_name", "drop"]
+    )
+
+    result = winrate(df, min_decks=1)
+    deck = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    assert deck["n_decks"] == 2  # so p1 e p3
+    assert deck["wins"] == 1  # so p1
+    assert deck["winrate_pct"] == pytest.approx(50.0)
 
 
 def test_placement_distribution_median_basic(standings_df):
@@ -390,6 +432,25 @@ def test_placement_distribution_empty():
     ]
 
 
+def test_placement_distribution_excludes_dropped_players():
+    """Dropados saem da distribuicao (n_decks e quartis nao contam o drop)."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 3, "Deck A", 0),
+        ("t1", "p3", 5, "Deck A", 0),
+        ("t1", "p4", 9, "Deck A", 4),  # dropou; nao deve puxar a mediana
+    ]
+    df = pd.DataFrame(
+        rows, columns=["tournament_id", "player", "placing", "deck_name", "drop"]
+    )
+
+    result = placement_distribution(df, min_decks=1)
+    deck = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    assert deck["n_decks"] == 3  # dropado fora
+    assert deck["median_placing"] == pytest.approx(3.0)  # mediana de [1,3,5]
+
+
 @pytest.fixture
 def cards_and_standings() -> tuple[pd.DataFrame, pd.DataFrame]:
     """Fixture combinada: cards_df e standings_df ligados por (torneio, jogador).
@@ -453,6 +514,7 @@ def cards_and_standings() -> tuple[pd.DataFrame, pd.DataFrame]:
         standings_rows,
         columns=["tournament_id", "player", "placing", "deck_name"],
     )
+    standings["drop"] = 0  # ninguem dropou (sentinela: 0 = foi ate o fim)
     return cards, standings
 
 
@@ -525,11 +587,44 @@ def test_card_performance_by_archetype_excludes_invalid_placings():
         ],
         columns=["tournament_id", "player", "placing", "deck_name"],
     )
+    standings["drop"] = 0
     result = card_performance_by_archetype(cards, standings, "Charizard ex")
 
     iono = result[result["card_name"] == "Iono"].iloc[0]
     # Apenas p1 (placing=1) deve contar.
     assert iono["n_decks_with_card"] == 1
+    assert iono["avg_placing"] == pytest.approx(1.0)
+
+
+def test_card_performance_by_archetype_excludes_dropped_players():
+    """Deck cujo piloto dropou (drop>0) nao entra na performance por-carta."""
+    cards = pd.DataFrame(
+        [
+            ("t1", "p1", 1, "Charizard ex", "Iono", 4, "Trainer"),
+            ("t1", "p2", 8, "Charizard ex", "Iono", 4, "Trainer"),  # dropado
+        ],
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ],
+    )
+    standings = pd.DataFrame(
+        [
+            ("t1", "p1", 1, "Charizard ex", 0),
+            ("t1", "p2", 8, "Charizard ex", 2),  # dropou na rodada 2
+        ],
+        columns=["tournament_id", "player", "placing", "deck_name", "drop"],
+    )
+
+    result = card_performance_by_archetype(cards, standings, "Charizard ex")
+    iono = result[result["card_name"] == "Iono"].iloc[0]
+
+    assert iono["n_decks_with_card"] == 1  # so p1 (p2 dropou)
     assert iono["avg_placing"] == pytest.approx(1.0)
 
 

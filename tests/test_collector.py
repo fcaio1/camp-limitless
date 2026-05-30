@@ -43,11 +43,13 @@ def _standing(
     placing: int = 1,
     deck_name: str = "Charizard ex",
     decklist: dict | list | None = None,
+    drop: int | None = None,
 ) -> dict:
     return {
         "player": player,
         "placing": placing,
         "record": {"wins": 8, "losses": 1, "ties": 0},
+        "drop": drop,
         "deck": {"id": deck_name.lower().replace(" ", "-"), "name": deck_name},
         "decklist": decklist
         or {
@@ -284,6 +286,24 @@ def test_collect_recent_handles_null_placing_and_record():
     assert data.standings_df.iloc[0]["placing"] == 0  # dropado vira 0
     assert data.standings_df.iloc[1]["wins"] == 0  # wins None vira 0
     assert data.tournaments_df.iloc[0]["players"] == 0
+
+
+def test_collect_recent_captures_drop_field():
+    """Campo 'drop' da API e capturado em standings_df (null->0, int->valor)."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [
+        _standing("p1", placing=1, drop=None),  # foi ate o fim
+        _standing("p2", placing=30, drop=3),  # dropou na rodada 3
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert "drop" in data.standings_df.columns
+    drops = dict(zip(data.standings_df["player"], data.standings_df["drop"]))
+    assert drops["p1"] == 0  # null vira 0 (nao dropou)
+    assert drops["p2"] == 3
 
 
 def test_collect_recent_skips_tournaments_without_standings():

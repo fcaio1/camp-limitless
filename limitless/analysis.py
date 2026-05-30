@@ -195,6 +195,7 @@ def card_performance_by_archetype(
     tournament_size = valid.groupby("tournament_id")["placing"].transform("size")
     valid["_placing_pct"] = valid["placing"] / tournament_size * 100
     valid["_win"] = valid["placing"].between(1, win_top_n)
+    valid = valid[valid["drop"] == 0]  # dropados fora da performance
     valid[DECK_UID_COL] = (
         valid["tournament_id"].astype(str) + "::" + valid["player"].astype(str)
     )
@@ -310,8 +311,11 @@ def avg_placement(standings_df: pd.DataFrame, min_decks: int = 5) -> pd.DataFram
     # placing=0 vem de _safe_int quando o dado e invalido; ignorar.
     valid = standings_df[standings_df["placing"] > 0].copy()
     # Tamanho do torneio = nro de standings validos do mesmo tournament_id.
+    # Calculado ANTES de remover drops pra o _pct normalizar pelo campo cheio.
     tournament_size = valid.groupby("tournament_id")["placing"].transform("size")
     valid["_placing_pct"] = valid["placing"] / tournament_size * 100
+    # Quem dropou (drop>0) nao reflete a forca do deck; fora da performance.
+    valid = valid[valid["drop"] == 0]
 
     agg = (
         valid.groupby("deck_name")
@@ -346,6 +350,7 @@ def winrate(
         return pd.DataFrame(columns=cols)
 
     valid = standings_df[standings_df["placing"] > 0].copy()
+    valid = valid[valid["drop"] == 0]  # dropados fora da performance
     valid["_win"] = valid["placing"].between(1, top_n)
     agg = (
         valid.groupby("deck_name")
@@ -394,8 +399,10 @@ def placement_distribution(
 
     # placing=0 vem de _safe_int quando o dado e invalido; ignorar.
     valid = standings_df[standings_df["placing"] > 0].copy()
+    # _pct normaliza pelo campo cheio; drops saem so depois (da agregacao).
     tournament_size = valid.groupby("tournament_id")["placing"].transform("size")
     valid["_placing_pct"] = valid["placing"] / tournament_size * 100
+    valid = valid[valid["drop"] == 0]  # dropados fora da performance
 
     agg = (
         valid.groupby("deck_name")
@@ -640,6 +647,8 @@ def plot_placement_distribution(
     else:
         valid["_metric"] = valid["placing"].astype(float)
         xlabel = "Classificacao absoluta (esquerda = melhor)"
+
+    valid = valid[valid["drop"] == 0]  # dropados fora da performance
 
     # Top N arquetipos por amostra, depois reordenados pela mediana
     # (melhor no topo).

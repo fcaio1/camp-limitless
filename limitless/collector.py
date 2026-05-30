@@ -344,6 +344,8 @@ def _accumulate_standing(
     deck_id = deck.get("id", "unknown")
     player = _standing_player(standing)
     placing = _safe_int(standing.get("placing"))
+    # drop=0 (null da API) => foi ate o fim; >0 => rodada em que se retirou.
+    drop = _safe_int(standing.get("drop"))
     record = standing.get("record") or {}
 
     rows_standings.append(
@@ -351,6 +353,7 @@ def _accumulate_standing(
             "tournament_id": tournament_id,
             "player": player,
             "placing": placing,
+            "drop": drop,
             "wins": _safe_int(record.get("wins")),
             "losses": _safe_int(record.get("losses")),
             "ties": _safe_int(record.get("ties")),

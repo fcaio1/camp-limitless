@@ -58,6 +58,8 @@ Data flows in one direction: **HTTP → cache → tidy DataFrames → pure analy
 
    **Gotcha**: `placing=0` em `standings_df` é o sentinela de `_safe_int` para dados inválidos/ausentes (placings reais começam em 1). Filtre `placing > 0` em qualquer análise de performance.
 
+   **Gotcha (drops)**: `standings_df` também tem `drop` — `0` = jogador foi até o fim (campo `null` da API), `>0` = rodada em que se retirou. Mesmo idioma de sentinela do `placing`. ~metade do campo droppa, e dropados têm placing ~3x pior, então **toda métrica de performance exclui `drop > 0`** (veja invariante em `analysis.py` abaixo).
+
    Caching strategy here is deliberate: tournament-list pages get a 10-minute TTL (`TOURNAMENTS_LIST_TTL`) since new tournaments appear over time; individual standings are cached forever (completed tournaments don't change). When a single format is requested, it's pushed server-side as a query param to reduce traffic.
 
 4. **[limitless/analysis.py](limitless/analysis.py)**: pure functions over `cards_df`. **Critical invariant**: a "deck" is identified by `tournament_id + player`, not by `player` or `deck_name` alone. The internal `_with_deck_uid()` helper enforces this — collapsing on `player` would inflate `avg_copies` past 4 because the same player appears in multiple tournaments. If you add new aggregations, use the same deck-uid pattern. Plot helpers (`plot_*`) lazy-import matplotlib so importing the analysis module stays cheap.
@@ -65,6 +67,8 @@ Data flows in one direction: **HTTP → cache → tidy DataFrames → pure analy
    **Choosing the input DataFrame**: análises de **cartas** (`top_cards`, `cards_by_archetype`, `rare_cards`, `category_distribution`, `deck_share`) recebem `cards_df` e usam `_with_deck_uid()` para deduplicar. Análises de **performance do deck** (`avg_placement`, `winrate`) recebem `standings_df` direto — cada linha já é 1 deck, sem precisar deduplicar.
 
    **Placing absoluto vs normalizado**: `placing` é a posição absoluta no torneio (1 até N). Torneios variam de 50 a 377+ jogadores, então comparações entre arquétipos pedem normalização: `placing / tamanho_torneio * 100`. Veja `avg_placing_pct` em `avg_placement()`.
+
+   **Exclusão de drops (invariante)**: `avg_placement`, `winrate`, `placement_distribution`, `card_performance_by_archetype` e `plot_placement_distribution` filtram `drop == 0` — quem se retirou não reflete a força do deck. A ordem importa: o `tournament_size` do `avg_placing_pct` é calculado **antes** de remover os drops (denominador = campo completo, `placing > 0`), e os drops saem só da agregação. Mantenha esse padrão em novas métricas de performance.
 
 5. **[limitless/config.py](limitless/config.py) — `load_settings()`**: reads `.env` via `python-dotenv`, returns an immutable `Settings` dataclass. Creates `cache_dir` on load.
 
