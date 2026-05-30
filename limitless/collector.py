@@ -43,11 +43,12 @@ class CollectFilters:
 
 @dataclass
 class CollectedData:
-    """Saida da coleta: tres DataFrames no formato tidy."""
+    """Saida da coleta: quatro DataFrames no formato tidy."""
 
     tournaments_df: pd.DataFrame
     standings_df: pd.DataFrame
     cards_df: pd.DataFrame
+    matches_df: pd.DataFrame
 
 
 def parse_decklist(decklist: dict | list | None) -> list[CardEntry]:
@@ -113,6 +114,7 @@ def collect_recent(
     rows_tournaments: list[dict[str, Any]] = []
     rows_standings: list[dict[str, Any]] = []
     rows_cards: list[dict[str, Any]] = []
+    rows_matches: list[dict[str, Any]] = []
 
     for tour in tournaments:
         standings = _fetch_standings_cached(client, tour["id"], cache)
@@ -123,10 +125,16 @@ def collect_recent(
         for st in standings:
             _accumulate_standing(tour["id"], st, rows_standings, rows_cards)
 
+        player_to_deck = _player_to_deck(standings)
+        pairings = _fetch_pairings_cached(client, tour["id"], cache)
+        for pairing in pairings:
+            _accumulate_match(tour["id"], pairing, player_to_deck, rows_matches)
+
     data = CollectedData(
         tournaments_df=pd.DataFrame(rows_tournaments),
         standings_df=pd.DataFrame(rows_standings),
         cards_df=pd.DataFrame(rows_cards),
+        matches_df=pd.DataFrame(rows_matches),
     )
 
     if cache_dir is not None:
@@ -229,6 +237,24 @@ def _fetch_standings_cached(
     return standings
 
 
+def _fetch_pairings_cached(
+    client: LimitlessClient,
+    tournament_id: str,
+    cache: JsonCache | None,
+) -> list[dict[str, Any]]:
+    """Busca pairings com cache (torneios sao imutaveis -> sem TTL)."""
+    cache_key = f"pairings:{tournament_id}"
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    pairings = client.tournament_pairings(tournament_id)
+    if cache is not None and pairings:
+        cache.set(cache_key, pairings)
+    return pairings
+
+
 def _tournament_row(tour: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": tour["id"],
@@ -236,6 +262,23 @@ def _tournament_row(tour: dict[str, Any]) -> dict[str, Any]:
         "date": _parse_date(tour.get("date")),
         "players": _safe_int(tour.get("players")),
         "format": tour.get("format", ""),
+    }
+
+
+def _standing_player(standing: dict[str, Any]) -> str:
+    """ID do jogador — mesmo namespace dos pairings player1/player2.
+
+    Extraido pra garantir que standings e matches usem a MESMA chave de join
+    (o campo `player`, ex: 'csavi1'); senao deck1/deck2 nao resolveriam.
+    """
+    return standing.get("player") or standing.get("name", "")
+
+
+def _player_to_deck(standings: list[dict[str, Any]]) -> dict[str, str]:
+    """Mapa player -> deck_name pra resolver os decks dos pairings."""
+    return {
+        _standing_player(st): (st.get("deck") or {}).get("name", "Unknown")
+        for st in standings
     }
 
 
@@ -249,7 +292,7 @@ def _accumulate_standing(
     deck = standing.get("deck") or {}
     deck_name = deck.get("name", "Unknown")
     deck_id = deck.get("id", "unknown")
-    player = standing.get("player") or standing.get("name", "")
+    player = _standing_player(standing)
     placing = _safe_int(standing.get("placing"))
     record = standing.get("record") or {}
 
@@ -282,7 +325,35 @@ def _accumulate_standing(
         )
 
 
+def _accumulate_match(
+    tournament_id: str,
+    pairing: dict[str, Any],
+    player_to_deck: dict[str, str],
+    rows_matches: list[dict[str, Any]],
+) -> None:
+    """Adiciona 1 linha por partida, resolvendo o deck de cada jogador.
+
+    `winner` e mantido cru (id do vencedor, '0' empate, '-1' double-loss);
+    a analise decide o resultado comparando com player1/player2.
+    """
+    player1 = str(pairing.get("player1") or "")
+    player2 = str(pairing.get("player2") or "")
+    winner = pairing.get("winner")
+    rows_matches.append(
+        {
+            "tournament_id": tournament_id,
+            "round": _safe_int(pairing.get("round")),
+            "player1": player1,
+            "player2": player2,
+            "deck1": player_to_deck.get(player1, "Unknown"),
+            "deck2": player_to_deck.get(player2, "Unknown"),
+            "winner": "" if winner is None else str(winner),
+        }
+    )
+
+
 def _persist_dataframes(data: CollectedData, cache_dir: Path) -> None:
     write_dataframe(data.tournaments_df, cache_dir / "tournaments.parquet")
     write_dataframe(data.standings_df, cache_dir / "standings.parquet")
     write_dataframe(data.cards_df, cache_dir / "cards.parquet")
+    write_dataframe(data.matches_df, cache_dir / "matches.parquet")

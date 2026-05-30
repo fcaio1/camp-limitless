@@ -16,6 +16,9 @@ if TYPE_CHECKING:  # pragma: no cover
 
 DECK_UID_COL = "_deck_uid"
 
+# Rotulos que nao sao arquetipos reais — excluidos da matriz de matchup.
+_NON_ARCHETYPE = {"", "Unknown", "Other"}
+
 
 def _with_deck_uid(cards_df: pd.DataFrame) -> pd.DataFrame:
     """Adiciona coluna que identifica unicamente cada deck (torneio + jogador).
@@ -414,6 +417,95 @@ def placement_distribution(
     )
 
 
+def matchup_table(matches_df: pd.DataFrame, min_games: int = 1) -> pd.DataFrame:
+    """Winrate head-to-head entre arquetipos (so partidas decididas).
+
+    Para cada par ordenado (deck_a, deck_b) conta vitorias/derrotas em
+    partidas diretas: winrate_pct = wins / games * 100, com games =
+    wins + losses. Empates, double-losses, byes e partidas com arquetipo
+    nao identificado (Unknown/Other) sao descartados.
+
+    Cada partida entra nas duas direcoes, entao a tabela e anti-simetrica:
+    winrate(A vs B) + winrate(B vs A) = 100. Metrica de PARTIDA, diferente
+    de winrate() (que mede % de top-N no torneio).
+
+    Args:
+        matches_df: 1 linha por partida (output do collector) com colunas
+            player1, player2, deck1, deck2, winner.
+        min_games: descarta pares com menos de min_games partidas.
+
+    Retorna: deck_a, deck_b, wins, losses, games, winrate_pct.
+    """
+    cols = ["deck_a", "deck_b", "wins", "losses", "games", "winrate_pct"]
+    if matches_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    known = ~matches_df["deck1"].isin(_NON_ARCHETYPE) & ~matches_df["deck2"].isin(
+        _NON_ARCHETYPE
+    )
+    valid = matches_df[known]
+    d1won = valid["winner"] == valid["player1"]
+    d2won = valid["winner"] == valid["player2"]
+    decided = valid[d1won | d2won]
+    if decided.empty:
+        return pd.DataFrame(columns=cols)
+
+    won = decided["winner"] == decided["player1"]
+    forward = pd.DataFrame(
+        {
+            "deck_a": decided["deck1"].values,
+            "deck_b": decided["deck2"].values,
+            "wins": won.astype(int).values,
+            "losses": (~won).astype(int).values,
+        }
+    )
+    backward = pd.DataFrame(
+        {
+            "deck_a": decided["deck2"].values,
+            "deck_b": decided["deck1"].values,
+            "wins": (~won).astype(int).values,
+            "losses": won.astype(int).values,
+        }
+    )
+    long = pd.concat([forward, backward], ignore_index=True)
+    agg = long.groupby(["deck_a", "deck_b"])[["wins", "losses"]].sum().reset_index()
+    agg["games"] = agg["wins"] + agg["losses"]
+    agg["winrate_pct"] = agg["wins"] / agg["games"] * 100
+    return (
+        agg[agg["games"] >= min_games][cols]
+        .sort_values(["deck_a", "winrate_pct"], ascending=[True, False])
+        .reset_index(drop=True)
+    )
+
+
+def matchup_matrix(
+    matches_df: pd.DataFrame, top_n: int = 12, min_games: int = 20
+) -> pd.DataFrame:
+    """Matriz quadrada de winrate (linha vence coluna) dos top_n arquetipos.
+
+    Seleciona os top_n decks com mais partidas no total e pivota
+    winrate_pct numa matriz deck_a x deck_b. Celulas com menos de
+    min_games partidas ficam NaN (em branco no heatmap).
+
+    Args:
+        matches_df: output do collector (1 linha por partida).
+        top_n: numero de arquetipos (linhas/colunas da matriz).
+        min_games: minimo de partidas por celula (par de decks).
+    """
+    table = matchup_table(matches_df, min_games=min_games)
+    if table.empty:
+        return pd.DataFrame()
+
+    total_games = table.groupby("deck_a")["games"].sum().sort_values(ascending=False)
+    decks = list(total_games.head(top_n).index)
+    matrix = table.pivot(
+        index="deck_a", columns="deck_b", values="winrate_pct"
+    ).reindex(index=decks, columns=decks)
+    matrix.index.name = "deck_a"
+    matrix.columns.name = "deck_b"
+    return matrix
+
+
 # ---------------------------------------------------------------------------
 # Plot helpers (lazy import do matplotlib).
 # ---------------------------------------------------------------------------
@@ -567,5 +659,43 @@ def plot_placement_distribution(
     ax.invert_xaxis()
     ax.set_xlabel(xlabel)
     ax.set_title("Distribuicao de classificacoes por arquetipo (Q1-mediana-Q3)")
+    plt.tight_layout()
+    return ax
+
+
+def plot_matchup_heatmap(
+    matches_df: pd.DataFrame,
+    top_n: int = 12,
+    min_games: int = 20,
+    ax: "Axes | None" = None,
+):
+    """Heatmap da matriz de matchup — winrate da linha contra a coluna (%).
+
+    Cor divergente centrada em 50%: vermelho = matchup favoravel pra linha,
+    azul = desfavoravel. Diagonal (mirror) ~50%. Celulas com poucas
+    partidas ficam em branco (NaN).
+    """
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+
+    matrix = matchup_matrix(matches_df, top_n=top_n, min_games=min_games)
+    if ax is None:
+        side = max(6, len(matrix) * 0.7)
+        _, ax = plt.subplots(figsize=(side + 1.5, side))
+    sns.heatmap(
+        matrix,
+        ax=ax,
+        cmap="RdBu_r",
+        center=50,
+        vmin=0,
+        vmax=100,
+        annot=True,
+        fmt=".0f",
+        linewidths=0.5,
+        cbar_kws={"label": "Winrate da linha (%)"},
+    )
+    ax.set_xlabel("Deck adversario (coluna)")
+    ax.set_ylabel("Deck (linha)")
+    ax.set_title("Matriz de matchup — winrate da linha vs. a coluna")
     plt.tight_layout()
     return ax

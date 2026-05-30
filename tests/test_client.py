@@ -118,6 +118,29 @@ def test_tournament_standings_returns_list(client):
 
 
 @responses.activate
+def test_tournament_pairings_returns_list(client):
+    """tournament_pairings retorna a lista de partidas (matches)."""
+    payload = [
+        {
+            "round": 1,
+            "player1": "csavi1",
+            "player2": "eazy",
+            "winner": "csavi1",
+        }
+    ]
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/tournaments/t1/pairings",
+        json=payload,
+        status=200,
+    )
+
+    result = client.tournament_pairings("t1")
+
+    assert result == payload
+
+
+@responses.activate
 def test_game_decks_returns_list(client):
     """game_decks retorna regras de classificacao."""
     payload = [{"identifier": "char-ex", "name": "Charizard ex", "cards": []}]

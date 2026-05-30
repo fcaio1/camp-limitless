@@ -14,8 +14,11 @@ from limitless.analysis import (  # noqa: E402
     category_distribution,
     co_occurring_cards,
     deck_share,
+    matchup_matrix,
+    matchup_table,
     placement_distribution,
     plot_co_occurring_cards,
+    plot_matchup_heatmap,
     plot_placement_distribution,
     rare_cards,
     top_cards,
@@ -721,4 +724,160 @@ def test_plot_co_occurring_cards_smoke(cards_df):
     """Smoke test: barh executa sem erro sobre um resultado real."""
     result = co_occurring_cards(cards_df, "Charizard ex", "Iono")
     ax = plot_co_occurring_cards(result, n=10)
+    assert ax is not None
+
+
+MATCHES_COLS = ["deck_a", "deck_b", "wins", "losses", "games", "winrate_pct"]
+
+
+@pytest.fixture
+def matches_df() -> pd.DataFrame:
+    """Partidas com resultados conhecidos: A>B 2x, B>A 1x, A=C 1-1, mirror A."""
+    rows = [
+        # A vs B: A vence 2, B vence 1
+        ("t1", 1, "a1", "b1", "A", "B", "a1"),
+        ("t1", 2, "a2", "b2", "A", "B", "a2"),
+        ("t1", 3, "a3", "b3", "A", "B", "b3"),
+        # A vs C: 1-1
+        ("t1", 4, "a1", "c1", "A", "C", "c1"),
+        ("t1", 5, "a2", "c2", "A", "C", "a2"),
+        # mirror A vs A
+        ("t1", 6, "a1", "a2", "A", "A", "a1"),
+        # bye (player2 vazio) -> descartado
+        ("t1", 7, "a1", "", "A", "Unknown", "a1"),
+        # arquetipo nao identificado -> descartado
+        ("t1", 8, "x1", "b1", "Unknown", "B", "x1"),
+        # empate (winner '0') -> nao conta vitoria/derrota
+        ("t1", 9, "a1", "b1", "A", "B", "0"),
+    ]
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "round",
+            "player1",
+            "player2",
+            "deck1",
+            "deck2",
+            "winner",
+        ],
+    )
+
+
+def test_matchup_table_winrate(matches_df):
+    """winrate = wins / (wins+losses) * 100 nas partidas decididas."""
+    result = matchup_table(matches_df)
+    ab = result[(result["deck_a"] == "A") & (result["deck_b"] == "B")].iloc[0]
+
+    assert ab["wins"] == 2
+    assert ab["losses"] == 1
+    assert ab["games"] == 3  # empate nao entra
+    assert ab["winrate_pct"] == pytest.approx(200 / 3)
+
+
+def test_matchup_table_is_antisymmetric(matches_df):
+    """winrate(A vs B) + winrate(B vs A) == 100."""
+    result = matchup_table(matches_df)
+    ab = result[(result["deck_a"] == "A") & (result["deck_b"] == "B")].iloc[0]
+    ba = result[(result["deck_a"] == "B") & (result["deck_b"] == "A")].iloc[0]
+
+    assert ab["winrate_pct"] + ba["winrate_pct"] == pytest.approx(100.0)
+
+
+def test_matchup_table_drops_byes_and_unknown(matches_df):
+    """Byes e partidas com arquetipo 'Unknown' nao aparecem."""
+    result = matchup_table(matches_df)
+    decks = set(result["deck_a"]) | set(result["deck_b"])
+    assert "Unknown" not in decks
+    assert "" not in decks
+
+
+def test_matchup_table_min_games_filter(matches_df):
+    """min_games descarta pares com poucas partidas."""
+    result = matchup_table(matches_df, min_games=3)
+    pairs = set(zip(result["deck_a"], result["deck_b"]))
+
+    assert ("A", "B") in pairs  # 3 partidas
+    assert ("A", "C") not in pairs  # so 2 partidas
+
+
+def test_matchup_table_empty_returns_columns():
+    """matches_df vazio -> DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(
+        columns=[
+            "tournament_id",
+            "round",
+            "player1",
+            "player2",
+            "deck1",
+            "deck2",
+            "winner",
+        ]
+    )
+    result = matchup_table(empty)
+    assert result.empty
+    assert list(result.columns) == MATCHES_COLS
+
+
+def test_matchup_table_all_ties_returns_empty():
+    """So empates/byes (nenhuma partida decidida) -> tabela vazia."""
+    rows = [
+        ("t1", 1, "a1", "b1", "A", "B", "0"),  # empate
+        ("t1", 2, "a2", "", "A", "Unknown", "a2"),  # bye
+    ]
+    df = pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "round",
+            "player1",
+            "player2",
+            "deck1",
+            "deck2",
+            "winner",
+        ],
+    )
+    result = matchup_table(df)
+    assert result.empty
+    assert list(result.columns) == MATCHES_COLS
+
+
+def test_matchup_matrix_empty_matches_returns_empty():
+    """matches_df vazio (ex: pairings ainda nao coletados) -> matriz vazia."""
+    empty = pd.DataFrame(
+        columns=[
+            "tournament_id",
+            "round",
+            "player1",
+            "player2",
+            "deck1",
+            "deck2",
+            "winner",
+        ]
+    )
+    matrix = matchup_matrix(empty)
+    assert matrix.empty
+
+
+def test_matchup_matrix_is_square(matches_df):
+    """Matriz quadrada: index == columns (mesma ordem de decks)."""
+    matrix = matchup_matrix(matches_df, top_n=3, min_games=1)
+    assert list(matrix.index) == list(matrix.columns)
+
+
+def test_matchup_matrix_mirror_diagonal_is_fifty(matches_df):
+    """Mirror (A vs A) sai 50% na diagonal."""
+    matrix = matchup_matrix(matches_df, top_n=3, min_games=1)
+    assert matrix.loc["A", "A"] == pytest.approx(50.0)
+
+
+def test_matchup_matrix_cell_value(matches_df):
+    """Celula [A][B] = winrate de A contra B."""
+    matrix = matchup_matrix(matches_df, top_n=3, min_games=1)
+    assert matrix.loc["A", "B"] == pytest.approx(200 / 3)
+
+
+def test_plot_matchup_heatmap_smoke(matches_df):
+    """Smoke test: heatmap executa sem erro (backend Agg)."""
+    ax = plot_matchup_heatmap(matches_df, top_n=3, min_games=1)
     assert ax is not None

@@ -67,6 +67,10 @@ class LimitlessClient:
         """Standings com decklists do torneio."""
         return self._get(f"/tournaments/{tournament_id}/standings")
 
+    def tournament_pairings(self, tournament_id: str) -> list[dict[str, Any]]:
+        """Pairings (partidas individuais) jogadas no torneio."""
+        return self._get(f"/tournaments/{tournament_id}/pairings")
+
     def game_decks(self, game_id: str = "PTCG") -> list[dict[str, Any]]:
         """Regras de classificacao de decks.
 
