@@ -4,7 +4,13 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
-from dashboard.data import DATA_DIR, DashboardData, load_cached_data, refresh_data
+from dashboard.data import (
+    DATA_DIR,
+    DashboardData,
+    data_version,
+    load_cached_data,
+    refresh_data,
+)
 from limitless.collector import CollectFilters
 
 
@@ -66,6 +72,49 @@ def test_load_cached_data_missing_optional_yields_empty(tmp_path):
 def test_load_cached_data_returns_none_when_essential_missing(tmp_path):
     """Faltando cards/standings, nao ha o que mostrar -> None."""
     assert load_cached_data(tmp_path) is None
+
+
+def test_data_version_stable_when_unchanged(tmp_path):
+    """Mesmos arquivos -> mesmo token (chave de cache estavel entre reruns)."""
+    _write_parquets(tmp_path)
+
+    assert data_version(tmp_path) == data_version(tmp_path)
+
+
+def test_data_version_changes_when_parquet_changes(tmp_path):
+    """Regravar um parquet com conteudo diferente muda o token."""
+    _write_parquets(tmp_path)
+    before = data_version(tmp_path)
+
+    pd.DataFrame(
+        {
+            "tournament_id": ["t1", "t2"],
+            "player": ["p1", "p2"],
+            "placing": [1, 2],
+            "drop": [0, 0],
+            "deck_name": ["Charizard ex", "Dragapult ex"],
+        }
+    ).to_parquet(tmp_path / "standings.parquet", index=False)
+
+    assert data_version(tmp_path) != before
+
+
+def test_data_version_handles_missing_files(tmp_path):
+    """Diretorio sem parquet nao levanta — retorna token mesmo assim."""
+    token = data_version(tmp_path)
+
+    assert isinstance(token, str)
+    assert token != ""
+
+
+def test_load_cached_data_sets_version(tmp_path):
+    """O bundle carrega com o token dos parquet lidos."""
+    _write_parquets(tmp_path)
+
+    data = load_cached_data(tmp_path)
+
+    assert data.version == data_version(tmp_path)
+    assert data.version != ""
 
 
 @patch("dashboard.data.collect_recent")

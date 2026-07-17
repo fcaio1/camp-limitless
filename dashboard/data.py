@@ -20,17 +20,42 @@ from limitless.collector import CollectFilters, CollectedData, collect_recent
 # a partir deste arquivo pra independer do diretorio de onde o app roda.
 DATA_DIR = Path(__file__).resolve().parent.parent / "notebooks" / "cache"
 
+PARQUET_FILES = (
+    "tournaments.parquet",
+    "standings.parquet",
+    "cards.parquet",
+    "matches.parquet",
+)
+
 CLIENT_MIN_INTERVAL = 0.5  # throttle proativo, igual ao notebook
 
 
 @dataclass
 class DashboardData:
-    """Os 4 DataFrames tidy que alimentam as analises (espelha CollectedData)."""
+    """Os 4 DataFrames tidy que alimentam as analises (espelha CollectedData).
+
+    version: token de dashboard.data.data_version — chave de cache barata
+    usada pelos wrappers de dashboard.compute no lugar de hashear os frames.
+    """
 
     tournaments_df: pd.DataFrame
     standings_df: pd.DataFrame
     cards_df: pd.DataFrame
     matches_df: pd.DataFrame
+    version: str = ""
+
+
+def data_version(data_dir: Path = DATA_DIR) -> str:
+    """Token que muda quando qualquer parquet do diretorio muda (mtime+size)."""
+    parts = []
+    for name in PARQUET_FILES:
+        path = data_dir / name
+        try:
+            stat = path.stat()
+            parts.append(f"{name}:{stat.st_mtime_ns}:{stat.st_size}")
+        except OSError:
+            parts.append(f"{name}:absent")
+    return "|".join(parts)
 
 
 def load_cached_data(data_dir: Path = DATA_DIR) -> DashboardData | None:
@@ -51,6 +76,7 @@ def load_cached_data(data_dir: Path = DATA_DIR) -> DashboardData | None:
         standings_df=standings,
         cards_df=cards,
         matches_df=matches if matches is not None else pd.DataFrame(),
+        version=data_version(data_dir),
     )
 
 
