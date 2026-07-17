@@ -480,8 +480,12 @@ def test_collect_recent_returns_partial_on_api_error():
     assert list(data.tournaments_df["id"]) == ["t1"]  # t2 (que falhou) fica de fora
 
 
-def test_collect_recent_persists_partial_on_api_error(tmp_path):
-    """Mesmo parcial, os Parquets sao escritos (pra inspecao/analise imediata)."""
+def test_collect_recent_skips_parquet_persist_when_partial(tmp_path):
+    """Parcial nao regrava os Parquets (o progresso fica no cache JSON).
+
+    Evita reescrever os 4 arquivos a cada passe do loop de retomada; o
+    Parquet so muda quando a coleta termina completa.
+    """
     client = MagicMock()
     client.tournament_pairings.return_value = []
     client.list_tournaments.return_value = [_tournament("t1"), _tournament("t2")]
@@ -493,10 +497,10 @@ def test_collect_recent_persists_partial_on_api_error(tmp_path):
     data = collect_recent(client, CollectFilters(), cache_dir=tmp_path)
 
     assert data.complete is False
-    assert (tmp_path / "tournaments.parquet").exists()
-    assert (tmp_path / "standings.parquet").exists()
-    assert (tmp_path / "cards.parquet").exists()
-    assert (tmp_path / "matches.parquet").exists()
+    assert not (tmp_path / "tournaments.parquet").exists()
+    assert not (tmp_path / "standings.parquet").exists()
+    assert not (tmp_path / "cards.parquet").exists()
+    assert not (tmp_path / "matches.parquet").exists()
 
 
 def test_collect_recent_resumes_from_cache_after_error(tmp_path):
@@ -519,6 +523,7 @@ def test_collect_recent_resumes_from_cache_after_error(tmp_path):
     assert second.complete is True
     assert set(second.tournaments_df["id"]) == {"t1", "t2"}
     assert client.tournament_standings.call_count == 1  # so t2; t1 veio do cache
+    assert (tmp_path / "standings.parquet").exists()  # completo persiste Parquet
 
 
 def test_clear_results_cache_removes_standings_and_pairings(tmp_path):

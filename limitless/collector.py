@@ -57,7 +57,8 @@ class CollectedData:
     """Saida da coleta: quatro DataFrames no formato tidy.
 
     complete=False sinaliza que a API falhou no meio do loop e a coleta parou
-    cedo (parcial). Re-rodar collect_recent retoma do cache de onde parou.
+    cedo (parcial). O parcial nao e persistido em Parquet — o progresso fica
+    no cache JSON por torneio; re-rodar collect_recent retoma de onde parou.
     """
 
     tournaments_df: pd.DataFrame
@@ -113,13 +114,13 @@ def collect_recent(
     filters: CollectFilters,
     cache_dir: Path | None = None,
 ) -> CollectedData:
-    """Coleta torneios recentes e retorna 3 DataFrames.
+    """Coleta torneios recentes e retorna 4 DataFrames.
 
     Args:
-        client: Cliente HTTP ja autenticado.
+        client: Cliente HTTP da API do Limitless.
         filters: Filtros de selecao (data, jogadores, quantidade).
-        cache_dir: Se fornecido, cacheia standings em JSON e salva
-            DataFrames finais em Parquet.
+        cache_dir: Se fornecido, cacheia standings em JSON e salva os
+            DataFrames finais em Parquet quando a coleta termina completa.
     """
     cache = JsonCache(cache_dir) if cache_dir else None
 
@@ -150,8 +151,8 @@ def collect_recent(
             )
         except requests.RequestException as exc:
             logger.error(
-                "Erro na API no torneio %s (%d/%d coletados). Parcial salvo; "
-                "re-rode pra continuar de onde parou. Causa: %s",
+                "Erro na API no torneio %s (%d/%d coletados). Progresso salvo "
+                "no cache; re-rode pra continuar de onde parou. Causa: %s",
                 tour["id"],
                 index,
                 total,
@@ -179,7 +180,9 @@ def collect_recent(
         complete=complete,
     )
 
-    if cache_dir is not None:
+    # Parcial nao persiste: evita reescrever os 4 Parquets a cada passe do
+    # loop de retomada — o progresso ja esta no cache JSON por torneio.
+    if cache_dir is not None and complete:
         _persist_dataframes(data, Path(cache_dir))
 
     return data
