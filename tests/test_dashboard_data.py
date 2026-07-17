@@ -75,7 +75,7 @@ def test_refresh_data_collects_into_data_dir(
     mock_load_settings, mock_client_cls, mock_collect
 ):
     """refresh_data chama collect_recent com os filtros e cache_dir=DATA_DIR."""
-    mock_load_settings.return_value = MagicMock(api_key=None, base_url="http://api")
+    mock_load_settings.return_value = MagicMock(base_url="http://api")
     sentinel = MagicMock()
     mock_collect.return_value = sentinel
     filters = CollectFilters(min_players=20)

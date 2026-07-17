@@ -23,7 +23,6 @@ class LimitlessClient:
     """Wrapper fino sobre os endpoints publicos do Limitless TCG.
 
     Args:
-        api_key: Chave de API (opcional - rota /games/{id}/decks exige).
         base_url: URL base da API.
         timeout: Timeout HTTP em segundos.
         min_interval: Intervalo minimo (segundos) entre requests sucessivos -
@@ -32,19 +31,15 @@ class LimitlessClient:
 
     def __init__(
         self,
-        api_key: str | None = None,
         base_url: str = "https://play.limitlesstcg.com/api",
         timeout: int = DEFAULT_TIMEOUT,
         min_interval: float = 0.0,
     ) -> None:
-        self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._min_interval = min_interval
         self._last_request_at = 0.0
         self._session = requests.Session()
-        if api_key:
-            self._session.headers.update({"X-Access-Key": api_key})
 
     def list_tournaments(
         self,
@@ -70,18 +65,6 @@ class LimitlessClient:
     def tournament_pairings(self, tournament_id: str) -> list[dict[str, Any]]:
         """Pairings (partidas individuais) jogadas no torneio."""
         return self._get(f"/tournaments/{tournament_id}/pairings")
-
-    def game_decks(self, game_id: str = "PTCG") -> list[dict[str, Any]]:
-        """Regras de classificacao de decks.
-
-        Raises:
-            RuntimeError: Se o cliente nao foi configurado com API key.
-        """
-        if not self._api_key:
-            raise RuntimeError(
-                "game_decks requer API key. Configure LIMITLESS_API_KEY no .env."
-            )
-        return self._get(f"/games/{game_id}/decks")
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """GET com throttle proativo + retry honrando Retry-After em 429/5xx."""

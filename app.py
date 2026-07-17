@@ -48,7 +48,7 @@ def _render_refresh() -> None:
         exclude_recent = st.number_input("Excluir últimos N dias", 0, 15, 5)
         min_players = st.number_input("Mín. jogadores", 0, 500, 20)
         fmt = st.text_input("Formato", "STANDARD")
-        st.caption("Requer rede (e LIMITLESS_API_KEY para limites maiores).")
+        st.caption("Requer rede.")
         if st.button("Coletar agora", type="primary"):
             filters = CollectFilters(
                 min_date=date.today() - timedelta(days=int(days_back)),

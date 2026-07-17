@@ -62,7 +62,6 @@ def refresh_data(filters: CollectFilters) -> CollectedData:
     """
     settings = load_settings()
     client = LimitlessClient(
-        api_key=settings.api_key,
         base_url=settings.base_url,
         min_interval=CLIENT_MIN_INTERVAL,
     )

@@ -12,7 +12,7 @@ BASE_URL = "https://play.limitlesstcg.com/api"
 @pytest.fixture
 def client() -> LimitlessClient:
     """Cliente padrao para os testes."""
-    return LimitlessClient(api_key="test_key", base_url=BASE_URL)
+    return LimitlessClient(base_url=BASE_URL)
 
 
 @responses.activate
@@ -37,45 +37,16 @@ def test_list_tournaments_returns_parsed_json(client):
 
 
 @responses.activate
-def test_list_tournaments_sends_api_key_header(client):
-    """X-Access-Key precisa estar no header quando key foi fornecida."""
-    responses.add(responses.GET, f"{BASE_URL}/tournaments", json=[], status=200)
-
-    client.list_tournaments(game="PTCG")
-
-    assert responses.calls[0].request.headers["X-Access-Key"] == "test_key"
-
-
-@responses.activate
-def test_client_without_api_key_omits_header():
-    """Sem key, nao envia X-Access-Key (modo anonimo)."""
-    anon = LimitlessClient(api_key=None, base_url=BASE_URL)
-    responses.add(responses.GET, f"{BASE_URL}/tournaments", json=[], status=200)
-
-    anon.list_tournaments(game="PTCG")
-
-    assert "X-Access-Key" not in responses.calls[0].request.headers
-
-
-@responses.activate
-def test_anonymous_client_can_fetch_tournaments_and_standings():
-    """Endpoints publicos funcionam sem key."""
-    anon = LimitlessClient(api_key=None, base_url=BASE_URL)
+def test_client_fetches_tournaments_and_standings():
+    """Endpoints publicos retornam JSON parseado."""
+    client = LimitlessClient(base_url=BASE_URL)
     responses.add(responses.GET, f"{BASE_URL}/tournaments", json=[{"id": "t1"}])
     responses.add(
         responses.GET, f"{BASE_URL}/tournaments/t1/standings", json=[{"player": "p"}]
     )
 
-    assert anon.list_tournaments(game="PTCG") == [{"id": "t1"}]
-    assert anon.tournament_standings("t1") == [{"player": "p"}]
-
-
-def test_game_decks_without_key_raises():
-    """game_decks exige key (documentacao oficial); falha rapido se ausente."""
-    anon = LimitlessClient(api_key=None, base_url=BASE_URL)
-
-    with pytest.raises(RuntimeError, match="API key"):
-        anon.game_decks("PTCG")
+    assert client.list_tournaments(game="PTCG") == [{"id": "t1"}]
+    assert client.tournament_standings("t1") == [{"player": "p"}]
 
 
 @responses.activate
@@ -136,22 +107,6 @@ def test_tournament_pairings_returns_list(client):
     )
 
     result = client.tournament_pairings("t1")
-
-    assert result == payload
-
-
-@responses.activate
-def test_game_decks_returns_list(client):
-    """game_decks retorna regras de classificacao."""
-    payload = [{"identifier": "char-ex", "name": "Charizard ex", "cards": []}]
-    responses.add(
-        responses.GET,
-        f"{BASE_URL}/games/PTCG/decks",
-        json=payload,
-        status=200,
-    )
-
-    result = client.game_decks("PTCG")
 
     assert result == payload
 
@@ -221,7 +176,7 @@ def test_client_throttles_with_min_interval(monkeypatch):
     waits: list[float] = []
     monkeypatch.setattr("limitless.client.time.sleep", lambda s: waits.append(s))
     monkeypatch.setattr("limitless.client.time.monotonic", lambda: 0.0)
-    throttled = LimitlessClient(api_key=None, base_url=BASE_URL, min_interval=0.5)
+    throttled = LimitlessClient(base_url=BASE_URL, min_interval=0.5)
     responses.add(responses.GET, f"{BASE_URL}/tournaments", json=[], status=200)
     responses.add(responses.GET, f"{BASE_URL}/tournaments", json=[], status=200)
 

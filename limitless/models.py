@@ -16,15 +16,6 @@ class Tournament:
 
 
 @dataclass(frozen=True)
-class DeckArchetype:
-    """Arquetipo de deck classificado pelo Limitless."""
-
-    id: str
-    name: str
-    icons: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
 class CardEntry:
     """Uma carta dentro de um decklist."""
 
@@ -45,5 +36,4 @@ class Standing:
     wins: int = 0
     losses: int = 0
     ties: int = 0
-    deck: DeckArchetype | None = None
     cards: tuple[CardEntry, ...] = field(default_factory=tuple)
