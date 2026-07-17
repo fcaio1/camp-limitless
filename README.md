@@ -3,13 +3,19 @@
 Análise do **metagame do Pokémon TCG** usando a API pública do
 [Limitless TCG](https://docs.limitlesstcg.com/developer.html).
 
-O projeto coleta torneios recentes, decks usados e cartas dos decklists,
-e responde quatro perguntas no notebook `notebooks/meta_analysis.ipynb`:
+O projeto coleta torneios recentes, decks e cartas dos decklists e entrega as
+análises em duas frentes: o notebook `notebooks/meta_analysis.ipynb` e um
+dashboard Streamlit (`app.py`). Entre as perguntas respondidas:
 
 1. Top cartas mais jogadas no meta
 2. Cartas mais usadas por arquétipo (ex: Charizard ex, Dragapult ex)
 3. Distribuição Pokémon / Treinador / Energia
-4. Cartas raras / tech choices
+4. Performance dos arquétipos (classificação média + winrate)
+5. Matriz de matchup (winrate head-to-head deck-vs-deck)
+6. Cartas raras / tech choices
+
+> **Não requer chave de API.** A coleta usa apenas os endpoints públicos do
+> Limitless (`/tournaments`, `/standings`, `/pairings`).
 
 ## Pré-requisitos
 
@@ -23,32 +29,57 @@ e responde quatro perguntas no notebook `notebooks/meta_analysis.ipynb`:
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 2. Instalar (inclui dev deps: pytest, black, flake8, responses)
-pip install -e ".[dev]"
+# 2. Instalar (dev = pytest/black/flake8/responses; app = streamlit)
+pip install -e ".[dev,app]"
 
-# 3. (Opcional) Configurar credenciais
-Copy-Item .env.example .env
-# A variável é LIMITLESS_API_KEY. A key é OPCIONAL: sem ela,
-# /tournaments e /standings continuam funcionando, só com rate limits
-# mais restritos (e client.game_decks() fica indisponível). Para gerar
-# uma key: https://play.limitlesstcg.com/account/settings/api
-
-# 4. Rodar testes (coverage gate: 80%)
+# 3. Rodar testes (coverage gate: 80%)
 pytest
 
-# 5. Lint e format
-black limitless tests
-flake8 limitless tests
+# 4. Lint e format
+black limitless dashboard tests app.py
+flake8 limitless dashboard tests app.py
+```
 
-# 6. Abrir o notebook
+O `.env` é **opcional** — só é necessário se quiser sobrescrever algum default
+(`LIMITLESS_BASE_URL`, `LIMITLESS_CACHE_DIR`, `LIMITLESS_DEFAULT_GAME`). Veja
+`.env.example`.
+
+## Dashboard (Streamlit)
+
+```powershell
+streamlit run app.py
+```
+
+Quatro abas: **visão geral** (participação dos arquétipos + split por
+categoria), **top cartas & techs**, **explorar arquétipo** (cartas,
+performance e combos) e **performance & matchups** (scatter, boxplot e
+heatmap de matchup). A barra lateral tem o botão **Atualizar dados**, que
+re-coleta da API para o mesmo cache do notebook (`notebooks/cache/`); as
+análises ficam cacheadas entre interações e são invalidadas no refresh.
+
+## Notebook
+
+```powershell
 jupyter notebook notebooks/meta_analysis.ipynb
 ```
+
+Nove seções: setup, filtros e coleta, top cartas, participação dos
+arquétipos, distribuição por categoria, drill-down por arquétipo (com
+combos), performance (média, quartis e matriz de matchup), cartas
+raras/techs e apêndice de qualidade dos dados.
+
+A coleta tem **retomada automática**: se a API falhar no meio (ex: rate
+limit `429`), o progresso fica no cache por torneio e a célula re-tenta
+sozinha até completar; os Parquets finais só são gravados quando a coleta
+termina completa.
 
 ## Estrutura
 
 ```
-limitless/        # Módulo Python (HTTP, cache, coleta, análise)
-notebooks/        # Jupyter notebook com gráficos
+app.py            # Entry point do dashboard Streamlit
+dashboard/        # Frontend: data (I/O), compute (cache), sections (tabs)
+limitless/        # Biblioteca (HTTP, cache, coleta, análise)
+notebooks/        # Notebook de análise + parquet em notebooks/cache/
 tests/            # Testes unitários (pytest)
 cache/            # Cache de respostas da API (gitignored)
 ```
@@ -64,7 +95,7 @@ from limitless import LimitlessClient, load_settings
 from limitless.collector import CollectFilters, collect_recent
 
 settings = load_settings()
-client = LimitlessClient(settings.api_key, settings.base_url)
+client = LimitlessClient(settings.base_url, min_interval=0.5)
 
 filters = CollectFilters(
     min_date=date.today() - timedelta(days=30),
@@ -73,6 +104,7 @@ filters = CollectFilters(
     # formats=("STANDARD",) é o default — use formats=() para não filtrar
 )
 data = collect_recent(client, filters, cache_dir=settings.cache_dir)
+# 4 DataFrames tidy: tournaments_df, standings_df, cards_df, matches_df
 print(data.tournaments_df.head())
 print(data.cards_df.head())
 ```
