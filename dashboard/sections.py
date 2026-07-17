@@ -105,16 +105,12 @@ def render_performance(data: DashboardData) -> None:
     min_decks = c1.slider("Mín. aparições (anti-ruído)", 1, 30, 5, key="perf_min")
     win_top = c2.slider("Top N conta como vitória", 1, 8, 3, key="perf_win")
 
-    avg = analysis.avg_placement(data.standings_df, min_decks=min_decks)
-    win = analysis.winrate(data.standings_df, top_n=win_top, min_decks=min_decks)
-    perf = avg.merge(win[["deck_name", "wins", "winrate_pct"]], on="deck_name")
+    perf = analysis.deck_performance(
+        data.standings_df, top_n=win_top, min_decks=min_decks
+    )
     chart, table = st.columns(2)
     with chart:
-        _show_axes(
-            analysis.plot_deck_performance(
-                data.standings_df, top_n=win_top, min_decks=min_decks
-            )
-        )
+        _show_axes(analysis.plot_deck_performance(perf, top_n=win_top))
     with table:
         st.dataframe(
             perf.sort_values("n_decks", ascending=False),
@@ -145,9 +141,5 @@ def render_performance(data: DashboardData) -> None:
     if matrix.empty:
         st.warning("Nenhum par com partidas suficientes — diminua o mínimo.")
         return
-    _show_axes(
-        analysis.plot_matchup_heatmap(
-            data.matches_df, top_n=n_arch, min_games=min_games
-        )
-    )
+    _show_axes(analysis.plot_matchup_heatmap(matrix))
     st.dataframe(matrix.round(1), width="stretch")

@@ -13,11 +13,13 @@ from limitless.analysis import (  # noqa: E402
     cards_by_archetype,
     category_distribution,
     co_occurring_cards,
+    deck_performance,
     deck_share,
     matchup_matrix,
     matchup_table,
     placement_distribution,
     plot_co_occurring_cards,
+    plot_deck_performance,
     plot_matchup_heatmap,
     plot_placement_distribution,
     rare_cards,
@@ -359,6 +361,62 @@ def test_winrate_excludes_dropped_players():
     assert deck["n_decks"] == 2  # so p1 e p3
     assert deck["wins"] == 1  # so p1
     assert deck["winrate_pct"] == pytest.approx(50.0)
+
+
+def test_deck_performance_merges_avg_and_winrate(standings_df):
+    """deck_performance = avg_placement + colunas de winrate, num merge so."""
+    result = deck_performance(standings_df)
+
+    expected = avg_placement(standings_df).merge(
+        winrate(standings_df)[["deck_name", "wins", "winrate_pct"]],
+        on="deck_name",
+    )
+    pd.testing.assert_frame_equal(result, expected)
+    assert list(result.columns) == [
+        "deck_name",
+        "n_decks",
+        "avg_placing",
+        "avg_placing_pct",
+        "wins",
+        "winrate_pct",
+    ]
+
+
+def test_deck_performance_forwards_top_n_and_min_decks(standings_df):
+    """top_n e min_decks chegam em winrate/avg_placement."""
+    result = deck_performance(standings_df, top_n=8, min_decks=1)
+
+    assert "Lugia VSTAR" in set(result["deck_name"])
+    char = result[result["deck_name"] == "Charizard ex"].iloc[0]
+    assert char["winrate_pct"] == pytest.approx(100.0)  # todos placings <= 8
+
+
+def test_deck_performance_empty():
+    """DataFrame vazio retorna DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(columns=["tournament_id", "player", "placing", "deck_name"])
+    result = deck_performance(empty)
+
+    assert result.empty
+    assert list(result.columns) == [
+        "deck_name",
+        "n_decks",
+        "avg_placing",
+        "avg_placing_pct",
+        "wins",
+        "winrate_pct",
+    ]
+
+
+def test_plot_deck_performance_smoke(standings_df):
+    """Smoke test: scatter recebe o frame pronto de deck_performance."""
+    perf = deck_performance(standings_df, top_n=3, min_decks=2)
+
+    ax = plot_deck_performance(perf, top_n=3)
+
+    assert ax is not None
+    # Eixo X invertido (esquerda = melhor).
+    xlim = ax.get_xlim()
+    assert xlim[0] > xlim[1]
 
 
 def test_placement_distribution_median_basic(standings_df):
@@ -973,6 +1031,9 @@ def test_matchup_matrix_cell_value(matches_df):
 
 
 def test_plot_matchup_heatmap_smoke(matches_df):
-    """Smoke test: heatmap executa sem erro (backend Agg)."""
-    ax = plot_matchup_heatmap(matches_df, top_n=3, min_games=1)
+    """Smoke test: heatmap recebe a matriz pronta de matchup_matrix."""
+    matrix = matchup_matrix(matches_df, top_n=3, min_games=1)
+
+    ax = plot_matchup_heatmap(matrix)
+
     assert ax is not None

@@ -365,6 +365,24 @@ def winrate(
     )
 
 
+def deck_performance(
+    standings_df: pd.DataFrame, top_n: int = 3, min_decks: int = 5
+) -> pd.DataFrame:
+    """Combina avg_placement + winrate num unico frame de performance.
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador) com coluna 'placing'.
+        top_n: corte para considerar vitoria (default 3).
+        min_decks: filtra arquetipos com menos aparicoes (default 5).
+
+    Retorna: deck_name, n_decks, avg_placing, avg_placing_pct, wins,
+        winrate_pct (ordenado por avg_placing_pct, melhor primeiro).
+    """
+    avg = avg_placement(standings_df, min_decks=min_decks)
+    win = winrate(standings_df, top_n=top_n, min_decks=min_decks)
+    return avg.merge(win[["deck_name", "wins", "winrate_pct"]], on="deck_name")
+
+
 def placement_distribution(
     standings_df: pd.DataFrame, min_decks: int = 5
 ) -> pd.DataFrame:
@@ -583,36 +601,32 @@ def plot_deck_share(df: pd.DataFrame, n: int = 10):
 
 
 def plot_deck_performance(
-    standings_df: pd.DataFrame,
+    perf_df: pd.DataFrame,
     top_n: int = 3,
-    min_decks: int = 5,
     label_top: int = 10,
 ):
     """Scatter avg_placing_pct vs winrate% (cada ponto = arquetipo).
 
-    Usa percentil (placing/tamanho_torneio) no eixo X para que torneios de
-    tamanhos diferentes sejam comparaveis. Eixo X invertido: esquerda = melhor.
-    Tamanho do ponto proporcional a n_decks (amostra).
-    Rotula os `label_top` arquetipos com maior winrate.
+    Recebe a saida pronta de deck_performance() — evita recomputar a
+    agregacao quando a tabela ja foi exibida ao lado. Eixo X invertido:
+    esquerda = melhor. Tamanho do ponto proporcional a n_decks (amostra).
+    Rotula os `label_top` arquetipos com maior winrate; `top_n` so
+    documenta o corte de vitoria no rotulo do eixo Y.
     """
     import matplotlib.pyplot as plt
 
-    avg = avg_placement(standings_df, min_decks=min_decks)
-    win = winrate(standings_df, top_n=top_n, min_decks=min_decks)
-    perf = avg.merge(win[["deck_name", "wins", "winrate_pct"]], on="deck_name")
-
     fig, ax = plt.subplots(figsize=(9, 6))
     ax.scatter(
-        perf["avg_placing_pct"],
-        perf["winrate_pct"],
-        s=perf["n_decks"] * 3,
+        perf_df["avg_placing_pct"],
+        perf_df["winrate_pct"],
+        s=perf_df["n_decks"] * 3,
         alpha=0.6,
     )
     ax.invert_xaxis()
     ax.set_xlabel("Classificacao media (% do torneio, esquerda = melhor)")
     ax.set_ylabel(f"Winrate (% top {top_n})")
     ax.set_title("Performance dos arquetipos no meta")
-    for _, row in perf.nlargest(label_top, "winrate_pct").iterrows():
+    for _, row in perf_df.nlargest(label_top, "winrate_pct").iterrows():
         ax.annotate(
             row["deck_name"],
             (row["avg_placing_pct"], row["winrate_pct"]),
@@ -672,22 +686,17 @@ def plot_placement_distribution(
     return ax
 
 
-def plot_matchup_heatmap(
-    matches_df: pd.DataFrame,
-    top_n: int = 12,
-    min_games: int = 20,
-    ax: "Axes | None" = None,
-):
+def plot_matchup_heatmap(matrix: pd.DataFrame, ax: "Axes | None" = None):
     """Heatmap da matriz de matchup — winrate da linha contra a coluna (%).
 
-    Cor divergente centrada em 50%: vermelho = matchup favoravel pra linha,
-    azul = desfavoravel. Diagonal (mirror) ~50%. Celulas com poucas
-    partidas ficam em branco (NaN).
+    Recebe a matriz pronta de matchup_matrix() — evita recomputar quando a
+    tabela ja foi exibida ao lado. Cor divergente centrada em 50%: vermelho =
+    matchup favoravel pra linha, azul = desfavoravel. Diagonal (mirror) ~50%.
+    Celulas com poucas partidas ficam em branco (NaN).
     """
     import matplotlib.pyplot as plt
     import seaborn as sns
 
-    matrix = matchup_matrix(matches_df, top_n=top_n, min_games=min_games)
     if ax is None:
         side = max(6, len(matrix) * 0.7)
         _, ax = plt.subplots(figsize=(side + 1.5, side))
