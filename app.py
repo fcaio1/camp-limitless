@@ -62,7 +62,12 @@ def _render_refresh() -> None:
             if result.complete:
                 msg = ("success", f"Completo: {len(result.tournaments_df)} torneios.")
             else:
-                msg = ("warning", "Parcial — clique de novo pra retomar do cache.")
+                msg = (
+                    "warning",
+                    "Parcial — progresso salvo no cache; o dashboard só "
+                    "atualiza quando a coleta completar. Clique de novo "
+                    "para retomar.",
+                )
             st.session_state["refresh_msg"] = msg
             st.rerun()
 

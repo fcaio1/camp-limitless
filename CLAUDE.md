@@ -50,7 +50,7 @@ Data flows in one direction: **HTTP → cache → tidy DataFrames → pure analy
 
 ### Pipeline layers
 
-1. **[limitless/client.py](limitless/client.py) — `LimitlessClient`**: thin requests wrapper around the Limitless REST endpoints. Owns retry logic (`RETRY_STATUSES = {429, 500, 502, 503, 504}`), honors `Retry-After`, falls back to exponential backoff capped at `MAX_BACKOFF=60s`. `min_interval` enables proactive throttling between requests. Anything related to HTTP behavior (auth header, retry, throttle) belongs here — not in the collector.
+1. **[limitless/client.py](limitless/client.py) — `LimitlessClient`**: thin requests wrapper around the Limitless REST endpoints. Owns retry logic (`RETRY_STATUSES = {429, 500, 502, 503, 504}`), honors `Retry-After`, falls back to exponential backoff capped at `MAX_BACKOFF=60s`. `min_interval` enables proactive throttling between requests. Anything related to HTTP behavior (retry, throttle) belongs here — not in the collector.
 
 2. **[limitless/cache.py](limitless/cache.py) — `JsonCache` + `write_dataframe`/`read_dataframe`**: two-tier disk cache. JSON envelopes (`{value, saved_at, ttl_seconds}`) keyed by SHA1 of the cache key; Parquet files for final DataFrames. `ttl_seconds=None` means "never expires" — used for immutable data (completed-tournament standings). Cache files live under `cache/` (gitignored).
 
@@ -88,7 +88,7 @@ The Streamlit frontend is three thin modules; computation never lives here:
 - **[dashboard/compute.py](dashboard/compute.py)** — the only bridge between Streamlit and `limitless.analysis`: thin `@st.cache_data` wrappers, one per analysis. DataFrame args use the `_` prefix (Streamlit skips hashing them); the cache key is the `version` token + widget params. **Rule**: sections call `compute.*` for computation, never `analysis.*` directly — `st.tabs` runs all tab bodies on every rerun, so uncached calls recompute everything on each widget interaction. `analysis.plot_*` calls stay direct, fed by the cached frames.
 - **[dashboard/sections.py](dashboard/sections.py)** — widgets + rendering per tab, no logic.
 
-The refresh button invalidates everything via `st.cache_data.clear()`; the `version` token also self-invalidates entries if the parquets change from outside (e.g. the notebook re-collects).
+The refresh button invalidates everything via `st.cache_data.clear()`. Note: `_load()` in [app.py](app.py) is itself cached with no key, so parquet changes made from outside (e.g. the notebook re-collects) only surface after the refresh button or an app restart — the `version` token keys the compute entries to whatever snapshot `_load` returned, it does not watch the disk.
 
 ### Decklist parsing nuance
 
