@@ -531,6 +531,130 @@ def tie_rate(standings_df: pd.DataFrame, min_decks: int = 5) -> pd.DataFrame:
     )
 
 
+def _with_experience(standings_df: pd.DataFrame) -> pd.DataFrame:
+    """Filtra placing valido e anexa _placing_pct e _apps (experiencia).
+
+    _apps = torneios distintos do piloto na janela — torneio dropado conta
+    como experiencia (participou), mesmo saindo das medias de performance.
+    O denominador de _placing_pct e o campo completo (antes dos drops),
+    mesmo padrao de avg_placement.
+    """
+    valid = standings_df[standings_df["placing"] > 0].copy()
+    if valid.empty:
+        return valid
+    size = valid.groupby("tournament_id")["placing"].transform("size")
+    valid["_placing_pct"] = valid["placing"] / size * 100
+    apps = valid.groupby("player")["tournament_id"].nunique()
+    valid["_apps"] = valid["player"].map(apps)
+    return valid
+
+
+def performance_by_experience(standings_df: pd.DataFrame) -> pd.DataFrame:
+    """Placing normalizado medio por faixa de experiencia do piloto.
+
+    Experiencia = nº de torneios distintos do piloto na janela coletada.
+    Separa o efeito de habilidade/reps do efeito do deck: se as faixas
+    mais experientes terminam bem melhor, parte do "deck bom" e "piloto
+    bom". Faixas fixas: 1 / 2 / 3-4 / 5+ torneios.
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador).
+
+    Retorna: experience_band, n_players, n_decks, avg_placing_pct, na
+    ordem das faixas (faixa sem pilotos aparece com contagem 0).
+    """
+    cols = ["experience_band", "n_players", "n_decks", "avg_placing_pct"]
+    if standings_df.empty:
+        return pd.DataFrame(columns=cols)
+    valid = _with_experience(standings_df)
+    if valid.empty:
+        return pd.DataFrame(columns=cols)
+
+    bands = pd.cut(
+        valid["_apps"], [0, 1, 2, 4, float("inf")], labels=["1", "2", "3-4", "5+"]
+    )
+    finishers = valid.assign(experience_band=bands)
+    finishers = finishers[finishers["drop"] == 0]
+    agg = (
+        finishers.groupby("experience_band", observed=False)
+        .agg(
+            n_players=("player", "nunique"),
+            n_decks=("player", "size"),
+            avg_placing_pct=("_placing_pct", "mean"),
+        )
+        .reset_index()
+    )
+    return agg[cols]
+
+
+def grinder_performance_by_deck(
+    standings_df: pd.DataFrame, grinder_min: int = 3, min_decks: int = 5
+) -> pd.DataFrame:
+    """Compara performance de grinders vs one-offs dentro de cada deck.
+
+    Grinder = piloto com >= grinder_min torneios na janela; one-off, os
+    demais. delta_pct negativo = grinders terminam melhor (deck que
+    recompensa reps); medias parecidas = deck acessivel. Dois
+    denominadores, de proposito: composicao (n_decks, n_grinders,
+    grinder_share_pct) conta todo mundo com placing valido, incluindo
+    quem droppou; as medias de performance seguem o invariante e usam so
+    drop == 0.
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador).
+        grinder_min: minimo de torneios pra contar como grinder.
+        min_decks: minimo de pilotos pro arquetipo entrar no ranking.
+
+    Retorna: deck_name, n_decks, n_grinders, grinder_share_pct,
+    grinder_avg_placing_pct, oneoff_avg_placing_pct, delta_pct (grinder
+    menos one-off), ordenado por grinder_share_pct decrescente.
+    """
+    cols = [
+        "deck_name",
+        "n_decks",
+        "n_grinders",
+        "grinder_share_pct",
+        "grinder_avg_placing_pct",
+        "oneoff_avg_placing_pct",
+        "delta_pct",
+    ]
+    if standings_df.empty:
+        return pd.DataFrame(columns=cols)
+    valid = _with_experience(standings_df)
+    if valid.empty:
+        return pd.DataFrame(columns=cols)
+
+    valid["_grinder"] = valid["_apps"] >= grinder_min
+    comp = (
+        valid.groupby("deck_name")
+        .agg(n_decks=("player", "size"), n_grinders=("_grinder", "sum"))
+        .reset_index()
+    )
+    comp["grinder_share_pct"] = comp["n_grinders"] / comp["n_decks"] * 100
+
+    finishers = valid[valid["drop"] == 0]
+    if finishers.empty:
+        out = comp.assign(
+            grinder_avg_placing_pct=float("nan"),
+            oneoff_avg_placing_pct=float("nan"),
+        )
+    else:
+        perf = (
+            finishers.groupby(["deck_name", "_grinder"])["_placing_pct"]
+            .mean()
+            .unstack()
+            .reindex(columns=[True, False])
+        )
+        perf.columns = ["grinder_avg_placing_pct", "oneoff_avg_placing_pct"]
+        out = comp.merge(perf.reset_index(), on="deck_name", how="left")
+    out["delta_pct"] = out["grinder_avg_placing_pct"] - out["oneoff_avg_placing_pct"]
+    return (
+        out[out["n_decks"] >= min_decks][cols]
+        .sort_values("grinder_share_pct", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
 def _decided_long(
     matches_df: pd.DataFrame, keep_cols: tuple[str, ...] = ()
 ) -> pd.DataFrame:

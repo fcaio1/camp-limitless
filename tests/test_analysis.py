@@ -16,9 +16,11 @@ from limitless.analysis import (  # noqa: E402
     deck_performance,
     deck_share,
     drop_rate,
+    grinder_performance_by_deck,
     matchup_matrix,
     matchup_table,
     mirror_rate,
+    performance_by_experience,
     placement_distribution,
     plot_co_occurring_cards,
     plot_deck_performance,
@@ -1404,3 +1406,169 @@ def test_tie_rate_empty():
 
     assert result.empty
     assert list(result.columns) == TIE_COLS
+
+
+EXPERIENCE_COLS = ["experience_band", "n_players", "n_decks", "avg_placing_pct"]
+EXP_INPUT_COLS = ["tournament_id", "player", "placing", "deck_name", "drop"]
+
+
+def test_performance_by_experience_bands():
+    """Pilotos com 1/2/3/5 torneios caem nas faixas 1 / 2 / 3-4 / 5+."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 0),
+        ("t1", "p3", 3, "Deck A", 0),
+        ("t1", "p5", 4, "Deck A", 0),
+        ("t2", "p2", 1, "Deck A", 0),
+        ("t2", "p3", 2, "Deck A", 0),
+        ("t2", "p5", 3, "Deck A", 0),
+        ("t3", "p3", 1, "Deck A", 0),
+        ("t3", "p5", 2, "Deck A", 0),
+        ("t4", "p5", 1, "Deck A", 0),
+        ("t5", "p5", 1, "Deck A", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = performance_by_experience(df)
+
+    assert list(result["experience_band"]) == ["1", "2", "3-4", "5+"]
+    by_band = result.set_index("experience_band")
+    assert by_band.loc["1", "n_players"] == 1  # p1
+    assert by_band.loc["1", "n_decks"] == 1
+    assert by_band.loc["2", "n_decks"] == 2  # p2 em t1 e t2
+    assert by_band.loc["3-4", "n_decks"] == 3  # p3
+    assert by_band.loc["5+", "n_decks"] == 5  # p5
+
+
+def test_performance_by_experience_avg_placing_pct():
+    """avg_placing_pct normaliza pelo tamanho de cada torneio."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 0),
+        ("t2", "p2", 1, "Deck A", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = performance_by_experience(df)
+    by_band = result.set_index("experience_band")
+
+    # p1 (faixa 1): 1/2 = 50%. p2 (faixa 2): t1 2/2=100%, t2 1/1=100%.
+    assert by_band.loc["1", "avg_placing_pct"] == pytest.approx(50.0)
+    assert by_band.loc["2", "avg_placing_pct"] == pytest.approx(100.0)
+
+
+def test_performance_by_experience_full_field_denominator():
+    """Denominador do placing_pct usa o campo completo, antes dos drops."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 2),  # dropou, mas conta no tamanho
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = performance_by_experience(df)
+    band1 = result.set_index("experience_band").loc["1"]
+
+    assert band1["n_decks"] == 1  # so p1 na media
+    assert band1["avg_placing_pct"] == pytest.approx(50.0)  # 1/2, nao 1/1
+
+
+def test_performance_by_experience_drop_counts_as_attendance():
+    """Torneio dropado conta na experiencia do piloto, nao na media."""
+    rows = [
+        ("t1", "px", 5, "Deck A", 3),  # dropou
+        ("t2", "px", 1, "Deck A", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = performance_by_experience(df)
+    by_band = result.set_index("experience_band")
+
+    assert by_band.loc["2", "n_decks"] == 1  # so o resultado de t2
+    assert by_band.loc["1", "n_decks"] == 0  # px NAO e faixa 1
+
+
+def test_performance_by_experience_empty():
+    """standings_df vazio -> DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(columns=EXP_INPUT_COLS)
+
+    result = performance_by_experience(empty)
+
+    assert result.empty
+    assert list(result.columns) == EXPERIENCE_COLS
+
+
+GRINDER_COLS = [
+    "deck_name",
+    "n_decks",
+    "n_grinders",
+    "grinder_share_pct",
+    "grinder_avg_placing_pct",
+    "oneoff_avg_placing_pct",
+    "delta_pct",
+]
+
+
+def test_grinder_performance_by_deck_basic():
+    """Share de grinders e medias separadas grinder vs one-off."""
+    rows = [
+        ("t1", "pg", 1, "Deck A", 0),
+        ("t1", "po", 3, "Deck A", 0),
+        ("t1", "px", 2, "Deck B", 0),
+        ("t1", "py", 4, "Deck B", 0),
+        ("t2", "pg", 1, "Deck A", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = grinder_performance_by_deck(df, grinder_min=2, min_decks=1)
+    a = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    # pg (2 torneios) e grinder; po/px/py sao one-off
+    assert a["n_decks"] == 3
+    assert a["n_grinders"] == 2  # 2 resultados pilotados por pg
+    assert a["grinder_share_pct"] == pytest.approx(200 / 3)
+    # pg: t1 1/4=25%, t2 1/1=100% -> 62.5; po: 3/4 -> 75%
+    assert a["grinder_avg_placing_pct"] == pytest.approx(62.5)
+    assert a["oneoff_avg_placing_pct"] == pytest.approx(75.0)
+    assert a["delta_pct"] == pytest.approx(-12.5)
+
+
+def test_grinder_performance_by_deck_share_includes_droppers():
+    """Share conta quem droppou; as medias de performance nao."""
+    rows = [
+        ("t1", "pg", 1, "Deck A", 0),
+        ("t1", "pd", 3, "Deck A", 2),  # one-off que dropou
+        ("t1", "pz", 2, "Deck B", 0),
+        ("t2", "pg", 1, "Deck A", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = grinder_performance_by_deck(df, grinder_min=2, min_decks=1)
+    a = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    assert a["n_decks"] == 3  # pd conta na composicao
+    assert pd.isna(a["oneoff_avg_placing_pct"])  # mas nao na media
+    assert pd.isna(a["delta_pct"])
+
+
+def test_grinder_performance_by_deck_min_decks():
+    """min_decks corta arquetipos com amostra pequena."""
+    rows = [
+        ("t1", "pg", 1, "Deck A", 0),
+        ("t1", "po", 3, "Deck A", 0),
+        ("t1", "pz", 2, "Deck B", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = grinder_performance_by_deck(df, grinder_min=2, min_decks=2)
+
+    assert set(result["deck_name"]) == {"Deck A"}
+
+
+def test_grinder_performance_by_deck_empty():
+    """standings_df vazio -> DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(columns=EXP_INPUT_COLS)
+
+    result = grinder_performance_by_deck(empty)
+
+    assert result.empty
+    assert list(result.columns) == GRINDER_COLS
