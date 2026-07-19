@@ -17,6 +17,7 @@ from limitless.analysis import (  # noqa: E402
     deck_share,
     matchup_matrix,
     matchup_table,
+    mirror_rate,
     placement_distribution,
     plot_co_occurring_cards,
     plot_deck_performance,
@@ -1172,3 +1173,70 @@ def test_winrate_by_phase_empty():
 
     assert result.empty
     assert list(result.columns) == PHASE_COLS
+
+
+MIRROR_COLS = ["deck_name", "games", "mirrors", "mirror_pct"]
+
+
+def test_mirror_rate_counts_mirror_once(matches_df):
+    """Espelho conta como 1 partida do deck, nao 2."""
+    result = mirror_rate(matches_df, min_games=1)
+    a = result[result["deck_name"] == "A"].iloc[0]
+
+    # A: 3x A-B decididas + 2x A-C + 1 mirror + 1 empate A-B = 7 partidas
+    assert a["games"] == 7
+    assert a["mirrors"] == 1
+
+
+def test_mirror_rate_pct(matches_df):
+    """mirror_pct = espelhos / partidas do deck; ordena decrescente."""
+    result = mirror_rate(matches_df, min_games=1)
+    a = result[result["deck_name"] == "A"].iloc[0]
+    b = result[result["deck_name"] == "B"].iloc[0]
+
+    assert a["mirror_pct"] == pytest.approx(100 / 7)
+    assert b["mirror_pct"] == pytest.approx(0.0)
+    assert result.iloc[0]["deck_name"] == "A"  # maior pct primeiro
+
+
+def test_mirror_rate_excludes_unknown(matches_df):
+    """Partidas com bye ou arquetipo nao identificado ficam de fora."""
+    result = mirror_rate(matches_df, min_games=1)
+    b = result[result["deck_name"] == "B"].iloc[0]
+
+    assert "Unknown" not in set(result["deck_name"])
+    assert b["games"] == 4  # sem a partida Unknown vs B
+
+
+def test_mirror_rate_includes_undecided(matches_df):
+    """Empate conta como partida — espelho e pareamento, nao resultado."""
+    result = mirror_rate(matches_df, min_games=1)
+    b = result[result["deck_name"] == "B"].iloc[0]
+
+    assert b["games"] == 4  # 3 decididas + 1 empate
+
+
+def test_mirror_rate_min_games(matches_df):
+    """min_games corta decks com poucas partidas."""
+    result = mirror_rate(matches_df, min_games=3)
+
+    assert set(result["deck_name"]) == {"A", "B"}  # C tem so 2
+
+
+def test_mirror_rate_empty():
+    """matches_df vazio -> DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(
+        columns=[
+            "tournament_id",
+            "round",
+            "player1",
+            "player2",
+            "deck1",
+            "deck2",
+            "winner",
+        ]
+    )
+    result = mirror_rate(empty)
+
+    assert result.empty
+    assert list(result.columns) == MIRROR_COLS

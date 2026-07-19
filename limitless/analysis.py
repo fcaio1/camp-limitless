@@ -619,6 +619,58 @@ def winrate_by_phase(matches_df: pd.DataFrame, min_games: int = 20) -> pd.DataFr
     )
 
 
+def mirror_rate(matches_df: pd.DataFrame, min_games: int = 20) -> pd.DataFrame:
+    """Frequencia de espelho: % das partidas de cada deck contra ele mesmo.
+
+    Mede o custo de jogar o deck popular — quanto maior, mais vale techar
+    pro mirror. Espelho e questao de pareamento, nao de resultado, entao
+    empates e double-losses contam como partida (diferente de
+    matchup_table); so byes e arquetipos nao identificados saem. O espelho
+    conta como 1 partida do deck, nao 2.
+
+    Args:
+        matches_df: 1 linha por partida (output do collector).
+        min_games: descarta decks com menos partidas no total.
+
+    Retorna: deck_name, games, mirrors, mirror_pct (desc).
+    """
+    cols = ["deck_name", "games", "mirrors", "mirror_pct"]
+    if matches_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    known = ~matches_df["deck1"].isin(_NON_ARCHETYPE) & ~matches_df["deck2"].isin(
+        _NON_ARCHETYPE
+    )
+    valid = matches_df[known]
+    if valid.empty:
+        return pd.DataFrame(columns=cols)
+
+    is_mirror = valid["deck1"] == valid["deck2"]
+    sides = pd.concat(
+        [
+            pd.DataFrame(
+                {"deck_name": valid["deck1"].values, "mirror": is_mirror.values}
+            ),
+            # lado 2 so das partidas normais: espelho ja contou 1x acima
+            pd.DataFrame(
+                {"deck_name": valid.loc[~is_mirror, "deck2"].values, "mirror": False}
+            ),
+        ],
+        ignore_index=True,
+    )
+    agg = (
+        sides.groupby("deck_name")
+        .agg(games=("mirror", "size"), mirrors=("mirror", "sum"))
+        .reset_index()
+    )
+    agg["mirror_pct"] = agg["mirrors"] / agg["games"] * 100
+    return (
+        agg[agg["games"] >= min_games][cols]
+        .sort_values("mirror_pct", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
 # ---------------------------------------------------------------------------
 # Plot helpers (lazy import do matplotlib).
 # ---------------------------------------------------------------------------
