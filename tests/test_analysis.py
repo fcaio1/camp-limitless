@@ -22,9 +22,11 @@ from limitless.analysis import (  # noqa: E402
     plot_deck_performance,
     plot_matchup_heatmap,
     plot_placement_distribution,
+    plot_winrate_by_phase,
     rare_cards,
     top_cards,
     winrate,
+    winrate_by_phase,
 )
 
 
@@ -1037,3 +1039,136 @@ def test_plot_matchup_heatmap_smoke(matches_df):
     ax = plot_matchup_heatmap(matrix)
 
     assert ax is not None
+
+
+PHASE_COLS = [
+    "deck_name",
+    "games",
+    "games_r1_3",
+    "winrate_r1_3_pct",
+    "games_r4_6",
+    "winrate_r4_6_pct",
+    "games_r7_plus",
+    "winrate_r7_plus_pct",
+    "delta_pct",
+]
+
+
+@pytest.fixture
+def phase_matches_df() -> pd.DataFrame:
+    """Partidas A vs B nas 3 fases + C vs D so na fase inicial + ruido.
+
+    A vs B: R1-3 -> A 2W1L (66.7%); R4-6 -> A 2W0L (100%); R7+ -> A 1W1L (50%).
+    C vs D: 1 partida no round 1 (C vence). Mirror A, bye, Unknown e empate
+    sao ruido que deve ser descartado.
+    """
+    rows = [
+        ("t1", 1, "a1", "b1", "A", "B", "a1"),
+        ("t1", 2, "a1", "b1", "A", "B", "b1"),
+        ("t1", 3, "a1", "b1", "A", "B", "a1"),
+        ("t1", 4, "a1", "b1", "A", "B", "a1"),
+        ("t1", 5, "a1", "b1", "A", "B", "a1"),
+        ("t1", 7, "a1", "b1", "A", "B", "b1"),
+        ("t1", 8, "a1", "b1", "A", "B", "a1"),
+        ("t1", 1, "c1", "d1", "C", "D", "c1"),
+        # ruido: mirror, bye, arquetipo desconhecido, empate
+        ("t1", 1, "a1", "a2", "A", "A", "a1"),
+        ("t1", 2, "a1", "", "A", "Unknown", "a1"),
+        ("t1", 3, "x1", "b1", "Unknown", "B", "x1"),
+        ("t1", 4, "a1", "b1", "A", "B", "0"),
+    ]
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "round",
+            "player1",
+            "player2",
+            "deck1",
+            "deck2",
+            "winner",
+        ],
+    )
+
+
+def test_winrate_by_phase_bins_rounds(phase_matches_df):
+    """Rounds caem nos bins R1-3 / R4-6 / R7+ com winrate por fase."""
+    result = winrate_by_phase(phase_matches_df, min_games=1)
+    a = result[result["deck_name"] == "A"].iloc[0]
+
+    assert a["games"] == 7
+    assert a["games_r1_3"] == 3
+    assert a["winrate_r1_3_pct"] == pytest.approx(200 / 3)
+    assert a["games_r4_6"] == 2
+    assert a["winrate_r4_6_pct"] == pytest.approx(100.0)
+    assert a["games_r7_plus"] == 2
+    assert a["winrate_r7_plus_pct"] == pytest.approx(50.0)
+
+
+def test_winrate_by_phase_delta(phase_matches_df):
+    """delta_pct = winrate R7+ menos winrate R1-3; ordena decrescente."""
+    result = winrate_by_phase(phase_matches_df, min_games=1)
+    a = result[result["deck_name"] == "A"].iloc[0]
+    b = result[result["deck_name"] == "B"].iloc[0]
+
+    assert a["delta_pct"] == pytest.approx(50.0 - 200 / 3)
+    assert b["delta_pct"] == pytest.approx(50.0 - 100 / 3)
+    assert result.iloc[0]["deck_name"] == "B"  # maior delta primeiro
+
+
+def test_winrate_by_phase_excludes_mirrors_and_unknown(phase_matches_df):
+    """Espelhos, byes, Unknown e empates ficam de fora da contagem."""
+    result = winrate_by_phase(phase_matches_df, min_games=1)
+    a = result[result["deck_name"] == "A"].iloc[0]
+
+    assert a["games"] == 7  # sem o mirror, o bye e o empate
+    assert "Unknown" not in set(result["deck_name"])
+
+
+def test_winrate_by_phase_missing_phase_is_nan(phase_matches_df):
+    """Fase sem partidas -> games 0 e winrate/delta NaN (fica por ultimo)."""
+    result = winrate_by_phase(phase_matches_df, min_games=1)
+    c = result[result["deck_name"] == "C"].iloc[0]
+
+    assert c["games_r1_3"] == 1
+    assert c["winrate_r1_3_pct"] == pytest.approx(100.0)
+    assert c["games_r4_6"] == 0
+    assert pd.isna(c["winrate_r4_6_pct"])
+    assert pd.isna(c["delta_pct"])
+    assert result.iloc[-1]["deck_name"] in {"C", "D"}  # NaN por ultimo
+
+
+def test_winrate_by_phase_min_games(phase_matches_df):
+    """min_games corta decks com poucas partidas decididas no total."""
+    result = winrate_by_phase(phase_matches_df, min_games=5)
+    decks = set(result["deck_name"])
+
+    assert decks == {"A", "B"}  # C e D tem 1 partida cada
+
+
+def test_plot_winrate_by_phase_smoke(phase_matches_df):
+    """Smoke test: plot recebe o frame pronto de winrate_by_phase."""
+    phase_df = winrate_by_phase(phase_matches_df, min_games=1)
+
+    ax = plot_winrate_by_phase(phase_df, n=4)
+
+    assert ax is not None
+
+
+def test_winrate_by_phase_empty():
+    """matches_df vazio -> DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(
+        columns=[
+            "tournament_id",
+            "round",
+            "player1",
+            "player2",
+            "deck1",
+            "deck2",
+            "winner",
+        ]
+    )
+    result = winrate_by_phase(empty)
+
+    assert result.empty
+    assert list(result.columns) == PHASE_COLS

@@ -442,16 +442,19 @@ def placement_distribution(
     )
 
 
-def _decided_long(matches_df: pd.DataFrame) -> pd.DataFrame:
+def _decided_long(
+    matches_df: pd.DataFrame, keep_cols: tuple[str, ...] = ()
+) -> pd.DataFrame:
     """Expande partidas decididas em formato longo (2 linhas por partida).
 
     Filtra arquetipos nao identificados (_NON_ARCHETYPE) e partidas sem
     vencedor claro — empate ('0'), double-loss ('-1'), bye e winner vazio
     nao casam com player1/player2, entao saem naturalmente. Cada partida
     decidida vira uma linha por direcao (deck_a vs deck_b e o inverso)
-    com wins/losses 0/1.
+    com wins/losses 0/1; keep_cols copia colunas extras (ex: 'round')
+    nas duas direcoes.
     """
-    cols = ["deck_a", "deck_b", "wins", "losses"]
+    cols = ["deck_a", "deck_b", "wins", "losses", *keep_cols]
     if matches_df.empty:
         return pd.DataFrame(columns=cols)
 
@@ -466,12 +469,14 @@ def _decided_long(matches_df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame(columns=cols)
 
     won = decided["winner"] == decided["player1"]
+    extras = {col: decided[col].values for col in keep_cols}
     forward = pd.DataFrame(
         {
             "deck_a": decided["deck1"].values,
             "deck_b": decided["deck2"].values,
             "wins": won.astype(int).values,
             "losses": (~won).astype(int).values,
+            **extras,
         }
     )
     backward = pd.DataFrame(
@@ -480,6 +485,7 @@ def _decided_long(matches_df: pd.DataFrame) -> pd.DataFrame:
             "deck_b": decided["deck1"].values,
             "wins": (~won).astype(int).values,
             "losses": won.astype(int).values,
+            **extras,
         }
     )
     return pd.concat([forward, backward], ignore_index=True)
@@ -545,6 +551,72 @@ def matchup_matrix(
     matrix.index.name = "deck_a"
     matrix.columns.name = "deck_b"
     return matrix
+
+
+def winrate_by_phase(matches_df: pd.DataFrame, min_games: int = 20) -> pd.DataFrame:
+    """Winrate por fase do suico (R1-3 / R4-6 / R7+), sem espelhos.
+
+    No suico as rodadas tardias pareiam oponentes mais fortes, entao o
+    winrate em R7+ e um sinal mais honesto que o winrate geral: decks que
+    crescem nas mesas altas tem delta_pct positivo. Espelhos ficam de fora
+    (50% por construcao); so partidas decididas contam (ver _decided_long).
+
+    Args:
+        matches_df: 1 linha por partida (output do collector) com colunas
+            round, player1, player2, deck1, deck2, winner.
+        min_games: descarta decks com menos partidas decididas no total.
+
+    Retorna: deck_name, games, games/winrate por fase (r1_3, r4_6,
+    r7_plus) e delta_pct (R7+ menos R1-3; NaN se faltar fase), ordenado
+    por delta_pct decrescente com NaN por ultimo.
+    """
+    cols = [
+        "deck_name",
+        "games",
+        "games_r1_3",
+        "winrate_r1_3_pct",
+        "games_r4_6",
+        "winrate_r4_6_pct",
+        "games_r7_plus",
+        "winrate_r7_plus_pct",
+        "delta_pct",
+    ]
+    long = _decided_long(matches_df, keep_cols=("round",))
+    long = long[long["deck_a"] != long["deck_b"]]
+    if long.empty:
+        return pd.DataFrame(columns=cols)
+
+    phase = pd.cut(
+        long["round"], [0, 3, 6, float("inf")], labels=["r1_3", "r4_6", "r7_plus"]
+    )
+    stats = (
+        long.assign(phase=phase)
+        .groupby(["deck_a", "phase"], observed=False)
+        .agg(games=("wins", "size"), wins=("wins", "sum"))
+        .reset_index()
+    )
+    stats["winrate_pct"] = stats["wins"] / stats["games"] * 100  # 0/0 -> NaN
+    games_wide = stats.pivot(index="deck_a", columns="phase", values="games")
+    rate_wide = stats.pivot(index="deck_a", columns="phase", values="winrate_pct")
+
+    out = pd.DataFrame(
+        {
+            "deck_name": games_wide.index,
+            "games": games_wide.sum(axis=1).values,
+            "games_r1_3": games_wide["r1_3"].values,
+            "winrate_r1_3_pct": rate_wide["r1_3"].values,
+            "games_r4_6": games_wide["r4_6"].values,
+            "winrate_r4_6_pct": rate_wide["r4_6"].values,
+            "games_r7_plus": games_wide["r7_plus"].values,
+            "winrate_r7_plus_pct": rate_wide["r7_plus"].values,
+            "delta_pct": (rate_wide["r7_plus"] - rate_wide["r1_3"]).values,
+        }
+    )
+    return (
+        out[out["games"] >= min_games]
+        .sort_values("delta_pct", ascending=False, na_position="last")
+        .reset_index(drop=True)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -731,5 +803,44 @@ def plot_matchup_heatmap(matrix: pd.DataFrame, ax: "Axes | None" = None):
     ax.set_xlabel("Deck adversario (coluna)")
     ax.set_ylabel("Deck (linha)")
     ax.set_title("Matriz de matchup — winrate da linha vs. a coluna")
+    plt.tight_layout()
+    return ax
+
+
+def plot_winrate_by_phase(
+    phase_df: pd.DataFrame, n: int = 10, ax: "Axes | None" = None
+):
+    """Barras agrupadas do winrate por fase (top n decks por partidas).
+
+    Recebe a saida pronta de winrate_by_phase(). Fases sao ordenadas
+    (cedo -> tarde), entao a cor e sequencial: tons claro -> escuro do
+    mesmo matiz. Linha em 50% marca o equilibrio; fase sem partidas
+    (winrate NaN) simplesmente nao desenha barra.
+    """
+    import matplotlib.pyplot as plt
+
+    head = phase_df.nlargest(n, "games").iloc[::-1]
+    phases = [
+        ("winrate_r1_3_pct", "R1-3", "#c6dbef"),
+        ("winrate_r4_6_pct", "R4-6", "#6baed6"),
+        ("winrate_r7_plus_pct", "R7+", "#2171b5"),
+    ]
+    if ax is None:
+        _, ax = plt.subplots(figsize=(9, max(4, len(head) * 0.7)))
+    height = 0.25
+    positions = range(len(head))
+    for i, (col, label, color) in enumerate(phases):
+        # (1 - i): primeira fase no topo de cada grupo (barh cresce pra cima)
+        offsets = [pos + (1 - i) * height for pos in positions]
+        ax.barh(offsets, head[col], height=height, label=label, color=color)
+    ax.axvline(50, color="gray", linestyle="--", linewidth=1, zorder=0)
+    ax.set_yticks(list(positions), head["deck_name"])
+    upper = float(head[[col for col, _, _ in phases]].max().max())
+    if pd.notna(upper) and upper > 0:
+        # folga a direita pra legenda nao cobrir as pontas das barras
+        ax.set_xlim(0, min(100.0, upper * 1.25))
+    ax.set_xlabel("Winrate (%)")
+    ax.set_title(f"Winrate por fase do suico (top {n} decks por partidas)")
+    ax.legend(title="Fase", loc="lower right")
     plt.tight_layout()
     return ax
