@@ -442,6 +442,95 @@ def placement_distribution(
     )
 
 
+def drop_rate(standings_df: pd.DataFrame, min_decks: int = 5) -> pd.DataFrame:
+    """Taxa de drop por arquetipo (atrito: quem desiste no meio).
+
+    Aqui os drops SAO o objeto da analise, entao ninguem e excluido —
+    so placing=0 (sentinela de dado invalido) fica de fora. Drop alto
+    sugere deck que nao se recupera de um comeco ruim (ou que frustra o
+    piloto). avg_drop_round e a rodada media de desistencia entre os que
+    dropparam (NaN se nenhum droppou).
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador), com coluna drop.
+        min_decks: minimo de pilotos pro arquetipo entrar no ranking.
+
+    Retorna: deck_name, n_decks, n_drops, drop_pct, avg_drop_round,
+    ordenado por drop_pct decrescente.
+    """
+    cols = ["deck_name", "n_decks", "n_drops", "drop_pct", "avg_drop_round"]
+    valid = (
+        standings_df[standings_df["placing"] > 0]
+        if not standings_df.empty
+        else standings_df
+    )
+    if valid.empty:
+        return pd.DataFrame(columns=cols)
+
+    dropped_round = valid["drop"].where(valid["drop"] > 0)
+    agg = (
+        valid.assign(_drop_round=dropped_round)
+        .groupby("deck_name")
+        .agg(
+            n_decks=("player", "size"),
+            n_drops=("_drop_round", "count"),
+            avg_drop_round=("_drop_round", "mean"),
+        )
+        .reset_index()
+    )
+    agg["drop_pct"] = agg["n_drops"] / agg["n_decks"] * 100
+    return (
+        agg[agg["n_decks"] >= min_decks][cols]
+        .sort_values("drop_pct", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def tie_rate(standings_df: pd.DataFrame, min_decks: int = 5) -> pd.DataFrame:
+    """Taxa de empate por arquetipo (decks lentos, risco de relogio).
+
+    Soma os records (wins/losses/ties) dos pilotos que foram ate o fim
+    (drop == 0, invariante das metricas de performance — record parcial
+    de quem droppou distorceria a taxa) e mede a fatia de empates.
+    Empate acima da media do campo sugere deck grindy que corre risco de
+    tempo na rodada.
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador), com wins/losses/ties.
+        min_decks: minimo de pilotos pro arquetipo entrar no ranking.
+
+    Retorna: deck_name, n_decks, wins, losses, ties, games, tie_pct,
+    ordenado por tie_pct decrescente.
+    """
+    cols = ["deck_name", "n_decks", "wins", "losses", "ties", "games", "tie_pct"]
+    if standings_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    finishers = standings_df[
+        (standings_df["placing"] > 0) & (standings_df["drop"] == 0)
+    ]
+    if finishers.empty:
+        return pd.DataFrame(columns=cols)
+
+    agg = (
+        finishers.groupby("deck_name")
+        .agg(
+            n_decks=("player", "size"),
+            wins=("wins", "sum"),
+            losses=("losses", "sum"),
+            ties=("ties", "sum"),
+        )
+        .reset_index()
+    )
+    agg["games"] = agg["wins"] + agg["losses"] + agg["ties"]
+    agg["tie_pct"] = agg["ties"] / agg["games"] * 100
+    return (
+        agg[agg["n_decks"] >= min_decks][cols]
+        .sort_values("tie_pct", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
 def _decided_long(
     matches_df: pd.DataFrame, keep_cols: tuple[str, ...] = ()
 ) -> pd.DataFrame:

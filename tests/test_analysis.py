@@ -15,6 +15,7 @@ from limitless.analysis import (  # noqa: E402
     co_occurring_cards,
     deck_performance,
     deck_share,
+    drop_rate,
     matchup_matrix,
     matchup_table,
     mirror_rate,
@@ -25,6 +26,7 @@ from limitless.analysis import (  # noqa: E402
     plot_placement_distribution,
     plot_winrate_by_phase,
     rare_cards,
+    tie_rate,
     top_cards,
     winrate,
     winrate_by_phase,
@@ -1240,3 +1242,165 @@ def test_mirror_rate_empty():
 
     assert result.empty
     assert list(result.columns) == MIRROR_COLS
+
+
+DROP_COLS = ["deck_name", "n_decks", "n_drops", "drop_pct", "avg_drop_round"]
+DROP_INPUT_COLS = ["tournament_id", "player", "placing", "deck_name", "drop"]
+
+
+def test_drop_rate_basic():
+    """drop_pct = dropados / pilotos; avg_drop_round so entre os dropados."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 10, "Deck A", 2),
+        ("t1", "p3", 12, "Deck A", 4),
+        ("t1", "p4", 5, "Deck A", 0),
+        ("t1", "p5", 2, "Deck B", 0),
+    ]
+    df = pd.DataFrame(rows, columns=DROP_INPUT_COLS)
+
+    result = drop_rate(df, min_decks=1)
+    a = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    assert a["n_decks"] == 4
+    assert a["n_drops"] == 2
+    assert a["drop_pct"] == pytest.approx(50.0)
+    assert a["avg_drop_round"] == pytest.approx(3.0)
+    assert result.iloc[0]["deck_name"] == "Deck A"  # maior drop_pct primeiro
+
+
+def test_drop_rate_no_drops_yields_nan_round():
+    """Deck sem drops: drop_pct 0 e avg_drop_round NaN."""
+    rows = [("t1", "p1", 1, "Deck B", 0), ("t1", "p2", 2, "Deck B", 0)]
+    df = pd.DataFrame(rows, columns=DROP_INPUT_COLS)
+
+    result = drop_rate(df, min_decks=1)
+    b = result.iloc[0]
+
+    assert b["drop_pct"] == pytest.approx(0.0)
+    assert pd.isna(b["avg_drop_round"])
+
+
+def test_drop_rate_ignores_invalid_placing():
+    """placing=0 (sentinela de dado invalido) fica fora da contagem."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 0, "Deck A", 3),  # invalido
+    ]
+    df = pd.DataFrame(rows, columns=DROP_INPUT_COLS)
+
+    result = drop_rate(df, min_decks=1)
+    a = result.iloc[0]
+
+    assert a["n_decks"] == 1
+    assert a["n_drops"] == 0
+
+
+def test_drop_rate_filters_min_decks():
+    """min_decks corta arquetipos com amostra pequena."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 0),
+        ("t1", "p3", 3, "Deck B", 0),
+    ]
+    df = pd.DataFrame(rows, columns=DROP_INPUT_COLS)
+
+    result = drop_rate(df, min_decks=2)
+
+    assert set(result["deck_name"]) == {"Deck A"}
+
+
+def test_drop_rate_empty():
+    """standings_df vazio -> DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(columns=DROP_INPUT_COLS)
+
+    result = drop_rate(empty)
+
+    assert result.empty
+    assert list(result.columns) == DROP_COLS
+
+
+TIE_COLS = ["deck_name", "n_decks", "wins", "losses", "ties", "games", "tie_pct"]
+TIE_INPUT_COLS = [
+    "tournament_id",
+    "player",
+    "placing",
+    "deck_name",
+    "drop",
+    "wins",
+    "losses",
+    "ties",
+]
+
+
+def test_tie_rate_basic():
+    """tie_pct = empates / jogos somados no arquetipo."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0, 2, 1, 1),
+        ("t1", "p2", 3, "Deck A", 0, 1, 2, 1),
+        ("t1", "p3", 2, "Deck B", 0, 3, 1, 0),
+    ]
+    df = pd.DataFrame(rows, columns=TIE_INPUT_COLS)
+
+    result = tie_rate(df, min_decks=1)
+    a = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    assert a["n_decks"] == 2
+    assert a["wins"] == 3
+    assert a["losses"] == 3
+    assert a["ties"] == 2
+    assert a["games"] == 8
+    assert a["tie_pct"] == pytest.approx(25.0)
+    assert result.iloc[0]["deck_name"] == "Deck A"  # maior tie_pct primeiro
+
+
+def test_tie_rate_excludes_dropped_players():
+    """Quem droppou fica fora — record parcial distorceria a taxa."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0, 2, 1, 0),
+        ("t1", "p2", 9, "Deck A", 3, 0, 0, 3),  # dropou
+    ]
+    df = pd.DataFrame(rows, columns=TIE_INPUT_COLS)
+
+    result = tie_rate(df, min_decks=1)
+    a = result.iloc[0]
+
+    assert a["n_decks"] == 1
+    assert a["ties"] == 0
+
+
+def test_tie_rate_ignores_invalid_placing():
+    """placing=0 fica fora da agregacao."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0, 2, 1, 0),
+        ("t1", "p2", 0, "Deck A", 0, 0, 0, 5),  # invalido
+    ]
+    df = pd.DataFrame(rows, columns=TIE_INPUT_COLS)
+
+    result = tie_rate(df, min_decks=1)
+
+    assert result.iloc[0]["ties"] == 0
+
+
+def test_tie_rate_filters_min_decks():
+    """min_decks corta arquetipos com amostra pequena."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0, 2, 1, 0),
+        ("t1", "p2", 2, "Deck A", 0, 1, 1, 1),
+        ("t1", "p3", 3, "Deck B", 0, 1, 2, 0),
+    ]
+    df = pd.DataFrame(rows, columns=TIE_INPUT_COLS)
+
+    result = tie_rate(df, min_decks=2)
+
+    assert set(result["deck_name"]) == {"Deck A"}
+
+
+def test_tie_rate_empty():
+    """standings_df vazio -> DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(columns=TIE_INPUT_COLS)
+
+    result = tie_rate(empty)
+
+    assert result.empty
+    assert list(result.columns) == TIE_COLS
