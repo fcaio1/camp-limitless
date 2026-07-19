@@ -442,26 +442,16 @@ def placement_distribution(
     )
 
 
-def matchup_table(matches_df: pd.DataFrame, min_games: int = 1) -> pd.DataFrame:
-    """Winrate head-to-head entre arquetipos (so partidas decididas).
+def _decided_long(matches_df: pd.DataFrame) -> pd.DataFrame:
+    """Expande partidas decididas em formato longo (2 linhas por partida).
 
-    Para cada par ordenado (deck_a, deck_b) conta vitorias/derrotas em
-    partidas diretas: winrate_pct = wins / games * 100, com games =
-    wins + losses. Empates, double-losses, byes e partidas com arquetipo
-    nao identificado (Unknown/Other) sao descartados.
-
-    Cada partida entra nas duas direcoes, entao a tabela e anti-simetrica:
-    winrate(A vs B) + winrate(B vs A) = 100. Metrica de PARTIDA, diferente
-    de winrate() (que mede % de top-N no torneio).
-
-    Args:
-        matches_df: 1 linha por partida (output do collector) com colunas
-            player1, player2, deck1, deck2, winner.
-        min_games: descarta pares com menos de min_games partidas.
-
-    Retorna: deck_a, deck_b, wins, losses, games, winrate_pct.
+    Filtra arquetipos nao identificados (_NON_ARCHETYPE) e partidas sem
+    vencedor claro — empate ('0'), double-loss ('-1'), bye e winner vazio
+    nao casam com player1/player2, entao saem naturalmente. Cada partida
+    decidida vira uma linha por direcao (deck_a vs deck_b e o inverso)
+    com wins/losses 0/1.
     """
-    cols = ["deck_a", "deck_b", "wins", "losses", "games", "winrate_pct"]
+    cols = ["deck_a", "deck_b", "wins", "losses"]
     if matches_df.empty:
         return pd.DataFrame(columns=cols)
 
@@ -492,7 +482,33 @@ def matchup_table(matches_df: pd.DataFrame, min_games: int = 1) -> pd.DataFrame:
             "losses": won.astype(int).values,
         }
     )
-    long = pd.concat([forward, backward], ignore_index=True)
+    return pd.concat([forward, backward], ignore_index=True)
+
+
+def matchup_table(matches_df: pd.DataFrame, min_games: int = 1) -> pd.DataFrame:
+    """Winrate head-to-head entre arquetipos (so partidas decididas).
+
+    Para cada par ordenado (deck_a, deck_b) conta vitorias/derrotas em
+    partidas diretas: winrate_pct = wins / games * 100, com games =
+    wins + losses. Empates, double-losses, byes e partidas com arquetipo
+    nao identificado (Unknown/Other) sao descartados.
+
+    Cada partida entra nas duas direcoes, entao a tabela e anti-simetrica:
+    winrate(A vs B) + winrate(B vs A) = 100. Metrica de PARTIDA, diferente
+    de winrate() (que mede % de top-N no torneio).
+
+    Args:
+        matches_df: 1 linha por partida (output do collector) com colunas
+            player1, player2, deck1, deck2, winner.
+        min_games: descarta pares com menos de min_games partidas.
+
+    Retorna: deck_a, deck_b, wins, losses, games, winrate_pct.
+    """
+    cols = ["deck_a", "deck_b", "wins", "losses", "games", "winrate_pct"]
+    long = _decided_long(matches_df)
+    if long.empty:
+        return pd.DataFrame(columns=cols)
+
     agg = long.groupby(["deck_a", "deck_b"])[["wins", "losses"]].sum().reset_index()
     agg["games"] = agg["wins"] + agg["losses"]
     agg["winrate_pct"] = agg["wins"] / agg["games"] * 100
