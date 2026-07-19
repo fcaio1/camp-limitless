@@ -15,6 +15,7 @@ from limitless.analysis import (  # noqa: E402
     co_occurring_cards,
     deck_performance,
     deck_share,
+    deck_share_by_size,
     drop_rate,
     grinder_performance_by_deck,
     matchup_matrix,
@@ -1572,3 +1573,113 @@ def test_grinder_performance_by_deck_empty():
 
     assert result.empty
     assert list(result.columns) == GRINDER_COLS
+
+
+SIZE_COLS = [
+    "deck_name",
+    "n_large",
+    "share_large_pct",
+    "n_small",
+    "share_small_pct",
+    "delta_pp",
+]
+
+
+def test_deck_share_by_size_split():
+    """Share por segmento: torneios >= threshold vs menores."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 0),
+        ("t1", "p3", 3, "Deck B", 0),
+        ("t1", "p4", 4, "Deck B", 0),
+        ("t2", "p5", 1, "Deck A", 0),
+        ("t2", "p6", 2, "Deck A", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = deck_share_by_size(df, size_threshold=3, min_decks=1)
+    a = result[result["deck_name"] == "Deck A"].iloc[0]
+    b = result[result["deck_name"] == "Deck B"].iloc[0]
+
+    assert a["n_large"] == 2  # t1 tem 4 jogadores (>= 3)
+    assert a["share_large_pct"] == pytest.approx(50.0)
+    assert a["n_small"] == 2  # t2 tem 2 jogadores
+    assert a["share_small_pct"] == pytest.approx(100.0)
+    assert b["n_small"] == 0
+    assert b["share_small_pct"] == pytest.approx(0.0)
+
+
+def test_deck_share_by_size_delta_pp():
+    """delta_pp = share grande - share pequeno; ordena decrescente."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 0),
+        ("t1", "p3", 3, "Deck B", 0),
+        ("t1", "p4", 4, "Deck B", 0),
+        ("t2", "p5", 1, "Deck A", 0),
+        ("t2", "p6", 2, "Deck A", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = deck_share_by_size(df, size_threshold=3, min_decks=1)
+    a = result[result["deck_name"] == "Deck A"].iloc[0]
+    b = result[result["deck_name"] == "Deck B"].iloc[0]
+
+    assert a["delta_pp"] == pytest.approx(-50.0)
+    assert b["delta_pp"] == pytest.approx(50.0)
+    assert result.iloc[0]["deck_name"] == "Deck B"  # maior delta primeiro
+
+
+def test_deck_share_by_size_includes_droppers():
+    """Share e composicao do campo: quem droppou conta."""
+    rows = [
+        ("t1", "p1", 5, "Deck A", 2),  # dropou
+        ("t1", "p2", 1, "Deck B", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = deck_share_by_size(df, size_threshold=10, min_decks=1)
+    a = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    assert a["n_small"] == 1
+    assert a["share_small_pct"] == pytest.approx(50.0)
+
+
+def test_deck_share_by_size_no_large_tournaments():
+    """Sem torneio grande: n_large 0 e share/delta NaN (0/0)."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck B", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = deck_share_by_size(df, size_threshold=10, min_decks=1)
+    a = result[result["deck_name"] == "Deck A"].iloc[0]
+
+    assert a["n_large"] == 0
+    assert pd.isna(a["share_large_pct"])
+    assert pd.isna(a["delta_pp"])
+
+
+def test_deck_share_by_size_min_decks():
+    """min_decks corta pelo total de pilotos (grande + pequeno)."""
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 0),
+        ("t1", "p3", 3, "Deck B", 0),
+    ]
+    df = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = deck_share_by_size(df, size_threshold=2, min_decks=2)
+
+    assert set(result["deck_name"]) == {"Deck A"}
+
+
+def test_deck_share_by_size_empty():
+    """standings_df vazio -> DataFrame vazio com as colunas certas."""
+    empty = pd.DataFrame(columns=EXP_INPUT_COLS)
+
+    result = deck_share_by_size(empty)
+
+    assert result.empty
+    assert list(result.columns) == SIZE_COLS

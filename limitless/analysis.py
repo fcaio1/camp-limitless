@@ -655,6 +655,67 @@ def grinder_performance_by_deck(
     )
 
 
+def deck_share_by_size(
+    standings_df: pd.DataFrame, size_threshold: int = 150, min_decks: int = 5
+) -> pd.DataFrame:
+    """Share de cada arquetipo em torneios grandes vs pequenos.
+
+    O campo de um major nao e o campo de um local: delta_pp positivo =
+    deck over-representado nos torneios grandes (>= size_threshold
+    jogadores). Share e composicao do campo, entao quem droppou conta
+    (mesmo criterio de deck_share); so placing=0 sai. O tamanho do
+    torneio e o total de placings validos, antes de qualquer exclusao.
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador).
+        size_threshold: corte de jogadores pra torneio contar como grande.
+        min_decks: minimo de pilotos (grande + pequeno) pro arquetipo.
+
+    Retorna: deck_name, n_large, share_large_pct, n_small,
+    share_small_pct, delta_pp (grande menos pequeno; NaN quando um
+    segmento nao tem torneios), ordenado por delta_pp decrescente.
+    """
+    cols = [
+        "deck_name",
+        "n_large",
+        "share_large_pct",
+        "n_small",
+        "share_small_pct",
+        "delta_pp",
+    ]
+    if standings_df.empty:
+        return pd.DataFrame(columns=cols)
+    valid = standings_df[standings_df["placing"] > 0].copy()
+    if valid.empty:
+        return pd.DataFrame(columns=cols)
+
+    t_size = valid.groupby("tournament_id")["placing"].transform("size")
+    valid["_segment"] = (t_size >= size_threshold).map({True: "large", False: "small"})
+    counts = (
+        valid.groupby(["deck_name", "_segment"])
+        .size()
+        .unstack(fill_value=0)
+        .reindex(columns=["large", "small"], fill_value=0)
+    )
+    shares = counts / counts.sum(axis=0) * 100  # segmento vazio: 0/0 -> NaN
+
+    out = pd.DataFrame(
+        {
+            "deck_name": counts.index,
+            "n_large": counts["large"].values,
+            "share_large_pct": shares["large"].values,
+            "n_small": counts["small"].values,
+            "share_small_pct": shares["small"].values,
+        }
+    )
+    out["delta_pp"] = out["share_large_pct"] - out["share_small_pct"]
+    return (
+        out[(out["n_large"] + out["n_small"]) >= min_decks][cols]
+        .sort_values("delta_pp", ascending=False, na_position="last")
+        .reset_index(drop=True)
+    )
+
+
 def _decided_long(
     matches_df: pd.DataFrame, keep_cols: tuple[str, ...] = ()
 ) -> pd.DataFrame:
