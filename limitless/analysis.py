@@ -716,6 +716,58 @@ def deck_share_by_size(
     )
 
 
+def meta_diversity_by_week(
+    standings_df: pd.DataFrame, tournaments_df: pd.DataFrame
+) -> pd.DataFrame:
+    """Diversidade do meta semana a semana (nº efetivo de arquetipos).
+
+    effective_archetypes = 1/HHI dos shares da semana: 20 significa "o
+    meta se comporta como 20 decks igualmente jogados". Queda ao longo
+    das semanas = meta consolidando (preparar os matchups de cima paga
+    mais); alta = meta aberto. Unica funcao que recebe tournaments_df —
+    e a fonte da data (merge tournament_id == id); semanas comecam na
+    segunda-feira.
+
+    Args:
+        standings_df: 1 linha por (torneio, jogador).
+        tournaments_df: 1 linha por torneio, com colunas id e date.
+
+    Retorna: week, n_players, n_archetypes, effective_archetypes,
+    top_deck, top_share_pct, ordenado por week crescente.
+    """
+    cols = [
+        "week",
+        "n_players",
+        "n_archetypes",
+        "effective_archetypes",
+        "top_deck",
+        "top_share_pct",
+    ]
+    if standings_df.empty or tournaments_df.empty:
+        return pd.DataFrame(columns=cols)
+    valid = standings_df[standings_df["placing"] > 0]
+    dates = tournaments_df[["id"]].assign(date=pd.to_datetime(tournaments_df["date"]))
+    merged = valid.merge(dates, left_on="tournament_id", right_on="id")
+    if merged.empty:
+        return pd.DataFrame(columns=cols)
+
+    week = merged["date"].dt.to_period("W").dt.start_time.dt.date
+    rows = []
+    for wk, group in merged.assign(_week=week).groupby("_week"):
+        shares = group["deck_name"].value_counts(normalize=True)
+        rows.append(
+            {
+                "week": wk,
+                "n_players": len(group),
+                "n_archetypes": group["deck_name"].nunique(),
+                "effective_archetypes": 1 / (shares**2).sum(),
+                "top_deck": shares.index[0],
+                "top_share_pct": shares.iloc[0] * 100,
+            }
+        )
+    return pd.DataFrame(rows, columns=cols).sort_values("week").reset_index(drop=True)
+
+
 def _decided_long(
     matches_df: pd.DataFrame, keep_cols: tuple[str, ...] = ()
 ) -> pd.DataFrame:
@@ -1168,5 +1220,24 @@ def plot_winrate_by_phase(
     ax.set_xlabel("Winrate (%)")
     ax.set_title(f"Winrate por fase do suico (top {n} decks por partidas)")
     ax.legend(title="Fase", loc="lower right")
+    plt.tight_layout()
+    return ax
+
+
+def plot_meta_diversity(weekly_df: pd.DataFrame, ax: "Axes | None" = None):
+    """Linha do nº efetivo de arquetipos por semana.
+
+    Recebe a saida pronta de meta_diversity_by_week(). Queda = meta
+    consolidando; alta = meta abrindo.
+    """
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(9, 5))
+    ax.plot(weekly_df["week"], weekly_df["effective_archetypes"], marker="o")
+    ax.set_ylabel("Nº efetivo de arquetipos (1/HHI)")
+    ax.set_xlabel("Semana")
+    ax.set_title("Diversidade do meta por semana")
+    ax.figure.autofmt_xdate()
     plt.tight_layout()
     return ax

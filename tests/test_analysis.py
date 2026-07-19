@@ -1,5 +1,7 @@
 """Testes para limitless.analysis."""
 
+from datetime import date
+
 import pandas as pd
 import pytest
 
@@ -20,12 +22,14 @@ from limitless.analysis import (  # noqa: E402
     grinder_performance_by_deck,
     matchup_matrix,
     matchup_table,
+    meta_diversity_by_week,
     mirror_rate,
     performance_by_experience,
     placement_distribution,
     plot_co_occurring_cards,
     plot_deck_performance,
     plot_matchup_heatmap,
+    plot_meta_diversity,
     plot_placement_distribution,
     plot_winrate_by_phase,
     rare_cards,
@@ -1683,3 +1687,126 @@ def test_deck_share_by_size_empty():
 
     assert result.empty
     assert list(result.columns) == SIZE_COLS
+
+
+DIVERSITY_COLS = [
+    "week",
+    "n_players",
+    "n_archetypes",
+    "effective_archetypes",
+    "top_deck",
+    "top_share_pct",
+]
+TOURNAMENTS_COLS = ["id", "name", "date", "players", "format"]
+
+
+def _tournaments(rows) -> pd.DataFrame:
+    """Monta tournaments_df minimo (id, date) com as demais colunas fixas."""
+    return pd.DataFrame(
+        [(tid, "T", d, 2, "STANDARD") for tid, d in rows],
+        columns=TOURNAMENTS_COLS,
+    )
+
+
+def test_meta_diversity_week_starts_monday():
+    """Sabado e domingo caem na mesma semana; segunda seguinte abre outra."""
+    tournaments = _tournaments(
+        [
+            ("t1", date(2026, 7, 11)),  # sabado
+            ("t2", date(2026, 7, 12)),  # domingo
+            ("t3", date(2026, 7, 13)),  # segunda seguinte
+        ]
+    )
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t2", "p2", 1, "Deck A", 0),
+        ("t3", "p3", 1, "Deck A", 0),
+    ]
+    standings = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = meta_diversity_by_week(standings, tournaments)
+
+    assert list(result["week"]) == [date(2026, 7, 6), date(2026, 7, 13)]
+    assert result.iloc[0]["n_players"] == 2
+
+
+def test_meta_diversity_effective_archetypes():
+    """50/50 -> 2 arquetipos efetivos; monocultura -> 1."""
+    tournaments = _tournaments([("t1", date(2026, 7, 7)), ("t2", date(2026, 7, 14))])
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck B", 0),
+        ("t2", "p3", 1, "Deck A", 0),
+        ("t2", "p4", 2, "Deck A", 0),
+    ]
+    standings = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = meta_diversity_by_week(standings, tournaments)
+
+    assert result.iloc[0]["effective_archetypes"] == pytest.approx(2.0)
+    assert result.iloc[1]["effective_archetypes"] == pytest.approx(1.0)
+
+
+def test_meta_diversity_top_deck_and_share():
+    """top_deck e o mais jogado da semana, com share em %."""
+    tournaments = _tournaments([("t1", date(2026, 7, 7))])
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 2, "Deck A", 0),
+        ("t1", "p3", 3, "Deck B", 0),
+    ]
+    standings = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = meta_diversity_by_week(standings, tournaments)
+    week = result.iloc[0]
+
+    assert week["top_deck"] == "Deck A"
+    assert week["top_share_pct"] == pytest.approx(200 / 3)
+    assert week["n_archetypes"] == 2
+
+
+def test_meta_diversity_ignores_invalid_placing():
+    """placing=0 fica fora das contagens da semana."""
+    tournaments = _tournaments([("t1", date(2026, 7, 7))])
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t1", "p2", 0, "Deck B", 0),  # invalido
+    ]
+    standings = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+
+    result = meta_diversity_by_week(standings, tournaments)
+
+    assert result.iloc[0]["n_players"] == 1
+    assert result.iloc[0]["n_archetypes"] == 1
+
+
+def test_meta_diversity_empty():
+    """Qualquer um dos frames vazio -> DataFrame vazio com as colunas certas."""
+    empty_standings = pd.DataFrame(columns=EXP_INPUT_COLS)
+    empty_tournaments = pd.DataFrame(columns=TOURNAMENTS_COLS)
+    full_standings = pd.DataFrame(
+        [("t1", "p1", 1, "Deck A", 0)], columns=EXP_INPUT_COLS
+    )
+
+    for standings, tournaments in [
+        (empty_standings, _tournaments([("t1", date(2026, 7, 7))])),
+        (full_standings, empty_tournaments),
+    ]:
+        result = meta_diversity_by_week(standings, tournaments)
+        assert result.empty
+        assert list(result.columns) == DIVERSITY_COLS
+
+
+def test_plot_meta_diversity_smoke():
+    """Smoke test: plot recebe o frame pronto de meta_diversity_by_week."""
+    tournaments = _tournaments([("t1", date(2026, 7, 7)), ("t2", date(2026, 7, 14))])
+    rows = [
+        ("t1", "p1", 1, "Deck A", 0),
+        ("t2", "p2", 1, "Deck B", 0),
+    ]
+    standings = pd.DataFrame(rows, columns=EXP_INPUT_COLS)
+    weekly = meta_diversity_by_week(standings, tournaments)
+
+    ax = plot_meta_diversity(weekly)
+
+    assert ax is not None
