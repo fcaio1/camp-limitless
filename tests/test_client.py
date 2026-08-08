@@ -1,6 +1,7 @@
 """Testes para limitless.client."""
 
 import pytest
+import requests
 import responses
 from requests.exceptions import HTTPError
 
@@ -148,6 +149,38 @@ def test_rate_limit_gives_up_after_max_retries(client, monkeypatch):
         responses.add(responses.GET, f"{BASE_URL}/tournaments", json={}, status=429)
 
     with pytest.raises(HTTPError):
+        client.list_tournaments(game="PTCG")
+
+
+@responses.activate
+def test_connection_error_retries_and_succeeds(client, monkeypatch):
+    """Queda de conexao (transiente) faz retry com backoff e retorna sucesso."""
+    monkeypatch.setattr("limitless.client.time.sleep", lambda _s: None)
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/tournaments",
+        body=requests.ConnectionError("connection aborted"),
+    )
+    responses.add(responses.GET, f"{BASE_URL}/tournaments", json=[], status=200)
+
+    result = client.list_tournaments(game="PTCG")
+
+    assert result == []
+    assert len(responses.calls) == 2
+
+
+@responses.activate
+def test_connection_error_gives_up_after_max_retries(client, monkeypatch):
+    """Apos esgotar retries em queda de conexao, re-levanta ConnectionError."""
+    monkeypatch.setattr("limitless.client.time.sleep", lambda _s: None)
+    for _ in range(10):
+        responses.add(
+            responses.GET,
+            f"{BASE_URL}/tournaments",
+            body=requests.ConnectionError("connection aborted"),
+        )
+
+    with pytest.raises(requests.ConnectionError):
         client.list_tournaments(game="PTCG")
 
 

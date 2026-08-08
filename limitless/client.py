@@ -74,6 +74,23 @@ class LimitlessClient:
             self._throttle()
             try:
                 response = self._session.get(url, params=params, timeout=self._timeout)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                # Queda de conexao / timeout sao transientes (o servidor derruba
+                # o socket sob carga) e nunca viram status HTTP; re-tenta com o
+                # mesmo backoff dos 5xx em vez de tratar como fatal.
+                self._last_request_at = time.monotonic()
+                if attempt >= MAX_RETRIES:
+                    logger.error("Erro de rede persistente em %s: %s", url, exc)
+                    raise
+                wait = min(2.0**attempt, MAX_BACKOFF)
+                logger.warning(
+                    "Tentativa %d falhou (rede: %s); aguardando %.1fs",
+                    attempt + 1,
+                    exc,
+                    wait,
+                )
+                time.sleep(wait)
+                continue
             except requests.RequestException as exc:
                 logger.error("Erro de rede em %s: %s", url, exc)
                 raise
