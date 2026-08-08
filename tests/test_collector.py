@@ -390,6 +390,81 @@ def test_collect_recent_empty_formats_does_not_filter():
     assert len(data.tournaments_df) == 2
 
 
+def test_collect_recent_stops_paging_once_page_leaves_window():
+    """Pagina que ja saiu da janela encerra a paginacao (nao varre a historia)."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.tournament_standings.return_value = [_standing()]
+    client.list_tournaments.side_effect = [
+        [_tournament("t1", dt="2026-05-10"), _tournament("t2", dt="2026-05-08")],
+        [_tournament("t3", dt="2026-05-02"), _tournament("t4", dt="2026-04-28")],
+        [_tournament("t5", dt="2026-04-20"), _tournament("t6", dt="2026-04-18")],
+    ]
+
+    data = collect_recent(
+        client,
+        CollectFilters(min_date=date(2026, 5, 1), page_size=2),
+        cache_dir=None,
+    )
+
+    assert client.list_tournaments.call_count == 2  # a 3a pagina nao e pedida
+    assert list(data.tournaments_df["id"]) == ["t1", "t2", "t3"]  # t4 fora da janela
+
+
+def test_collect_recent_pages_on_while_window_not_exhausted():
+    """Pagina inteira dentro da janela nao encerra a paginacao."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.tournament_standings.return_value = [_standing()]
+    client.list_tournaments.side_effect = [
+        [_tournament("t1", dt="2026-05-10"), _tournament("t2", dt="2026-05-09")],
+        [_tournament("t3", dt="2026-05-08")],
+    ]
+
+    data = collect_recent(
+        client,
+        CollectFilters(min_date=date(2026, 5, 1), page_size=2),
+        cache_dir=None,
+    )
+
+    assert client.list_tournaments.call_count == 2
+    assert list(data.tournaments_df["id"]) == ["t1", "t2", "t3"]
+
+
+def test_collect_recent_ignores_undated_tournament_when_stopping():
+    """Data invalida nao encerra a paginacao (senao truncaria a coleta)."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.tournament_standings.return_value = [_standing()]
+    client.list_tournaments.side_effect = [
+        [_tournament("t1", dt="2026-05-10"), _tournament("t2", dt=None)],
+        [_tournament("t3", dt="2026-05-06")],
+    ]
+
+    collect_recent(
+        client,
+        CollectFilters(min_date=date(2026, 5, 1), page_size=2),
+        cache_dir=None,
+    )
+
+    assert client.list_tournaments.call_count == 2
+
+
+def test_collect_recent_without_min_date_pages_to_the_end():
+    """Sem min_date, a paginacao segue ate a pagina incompleta."""
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.tournament_standings.return_value = [_standing()]
+    client.list_tournaments.side_effect = [
+        [_tournament("t1", dt="2026-05-10"), _tournament("t2", dt="2020-01-01")],
+        [_tournament("t3", dt="2019-01-01")],
+    ]
+
+    collect_recent(client, CollectFilters(page_size=2), cache_dir=None)
+
+    assert client.list_tournaments.call_count == 2
+
+
 def test_collect_recent_uses_cache_for_standings(tmp_path):
     """Standings cacheados nao chamam a API novamente."""
     client = MagicMock()

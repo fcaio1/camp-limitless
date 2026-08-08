@@ -220,6 +220,11 @@ def _list_filtered_tournaments(
     Quando ha exatamente 1 formato, empurra como query param (server-side)
     para reduzir trafego e pagina menos. Cada pagina e cacheada por 10 min
     para reaproveitar entre execucoes consecutivas (evita rate limit).
+
+    Com min_date, a paginacao para assim que a janela se esgota. Sem isso ela
+    varreria a historia inteira (~250 paginas em PTCG/STANDARD) so pra
+    descartar tudo no filtro no fim — a 6.5s por request, ~27min por execucao,
+    independente de quantos dias se pediu.
     """
     server_format = filters.formats[0] if len(filters.formats) == 1 else None
     collected: list[dict[str, Any]] = []
@@ -233,11 +238,25 @@ def _list_filtered_tournaments(
         collected.extend(batch)
         if len(batch) < filters.page_size:
             break
+        if filters.min_date and _page_leaves_window(batch, filters.min_date):
+            break
         page += 1
         if filters.max_tournaments and len(collected) >= filters.max_tournaments * 3:
             break
 
     return [t for t in collected if _passes_filters(t, filters)]
+
+
+def _page_leaves_window(batch: list[dict[str, Any]], min_date: date) -> bool:
+    """True quando nenhuma pagina seguinte pode cair dentro da janela.
+
+    A API devolve /tournaments em data decrescente (comportamento observado,
+    nao documentado), entao basta o torneio mais antigo desta pagina ja ter
+    saido da janela. Datas invalidas viram date.min em _parse_date e ficam de
+    fora da conta: um registro torto encerraria a coleta cedo demais.
+    """
+    dates = [d for d in (_parse_date(t.get("date")) for t in batch) if d != date.min]
+    return bool(dates) and min(dates) < min_date
 
 
 def _fetch_tournaments_page_cached(
