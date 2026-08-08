@@ -17,9 +17,11 @@ from dashboard.sections import (
     render_overview,
     render_performance,
 )
+from dashboard.theme import apply_dark_theme
 from limitless.collector import CollectFilters
 
 st.set_page_config(page_title="Meta Pokémon TCG", page_icon="🃏", layout="wide")
+apply_dark_theme()
 
 
 @st.cache_data(show_spinner="Carregando dados em cache...")

@@ -9,7 +9,12 @@ import matplotlib
 
 matplotlib.use("Agg")  # backend nao-interativo para CI/headless
 
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.colors import to_hex  # noqa: E402
+from matplotlib.patches import Rectangle  # noqa: E402
+
 from limitless.analysis import (  # noqa: E402
+    CATEGORY_COLORS,
     avg_placement,
     card_performance_by_archetype,
     cards_by_archetype,
@@ -26,11 +31,14 @@ from limitless.analysis import (  # noqa: E402
     mirror_rate,
     performance_by_experience,
     placement_distribution,
+    plot_category_split,
     plot_co_occurring_cards,
     plot_deck_performance,
+    plot_deck_share,
     plot_matchup_heatmap,
     plot_meta_diversity,
     plot_placement_distribution,
+    plot_top_cards,
     plot_winrate_by_phase,
     rare_cards,
     tie_rate,
@@ -217,6 +225,126 @@ def test_deck_share_counts_unique_players(cards_df):
     char = result[result["deck_name"] == "Charizard ex"].iloc[0]
     assert char["n_players"] == 2
     assert char["share_pct"] == pytest.approx(50.0)
+
+
+def test_plot_deck_share_desenha_barras(cards_df):
+    """Share vira barras horizontais — uma por arquetipo, nao fatias de pizza."""
+    share = deck_share(cards_df)
+
+    ax = plot_deck_share(share, n=10)
+
+    assert {t.get_text() for t in ax.get_yticklabels()} == {
+        "Charizard ex",
+        "Dragapult ex",
+    }
+    assert all(isinstance(patch, Rectangle) for patch in ax.patches)
+
+
+def test_plot_deck_share_agrupa_a_cauda(cards_df):
+    """A cauda alem de n vira uma barra propria com a soma do share.
+
+    O rotulo nao pode ser "Other": esse ja e um arquetipo real da Limitless.
+    """
+    share = deck_share(cards_df)
+
+    ax = plot_deck_share(share, n=1)
+
+    larguras = {
+        label.get_text(): patch.get_width()
+        for label, patch in zip(ax.get_yticklabels(), ax.patches)
+    }
+    assert larguras["Demais arquetipos"] == pytest.approx(50.0)
+
+
+def test_plot_deck_share_aceita_ax(cards_df):
+    """Passar um ax pronto deixa o dashboard dimensionar a figura."""
+    _, ax = plt.subplots(figsize=(5.5, 3.6))
+
+    assert plot_deck_share(deck_share(cards_df), n=10, ax=ax) is ax
+
+
+def test_plot_top_cards_smoke(cards_df):
+    """Smoke test: top cards desenha barras no ax recebido."""
+    ax = plot_top_cards(top_cards(cards_df, top_n=5), n=5)
+
+    assert ax.patches
+
+
+def test_category_distribution_by_deck_traz_n_decks(cards_df):
+    """by_deck=True inclui n_decks — a participacao do arquetipo no meta.
+
+    share_pct ali e share DENTRO do deck (soma 100 por arquetipo), entao nao
+    serve pra ranquear arquetipo nenhum.
+    """
+    result = category_distribution(cards_df, by_deck=True)
+
+    char = result[result["deck_name"] == "Charizard ex"].iloc[0]
+    assert char["n_decks"] == 2  # p1 e p2
+
+
+@pytest.fixture
+def cards_df_participacao_desigual() -> pd.DataFrame:
+    """3 arquetipos com 3, 2 e 1 deck — ordem alfabetica != participacao."""
+    rows = [
+        ("t1", "p1", 1, "Beta", "Iono", 4, "Trainer"),
+        ("t1", "p2", 2, "Beta", "Iono", 4, "Trainer"),
+        ("t1", "p3", 3, "Beta", "Iono", 4, "Trainer"),
+        ("t1", "p4", 4, "Gamma", "Iono", 4, "Trainer"),
+        ("t1", "p5", 5, "Gamma", "Iono", 4, "Trainer"),
+        ("t1", "p6", 6, "Alpha", "Iono", 4, "Trainer"),
+    ]
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "player",
+            "placing",
+            "deck_name",
+            "card_name",
+            "count",
+            "category",
+        ],
+    )
+
+
+def test_plot_category_split_ordena_por_participacao(cards_df_participacao_desigual):
+    """Maior participacao no meta em cima, menor embaixo."""
+    by_deck = category_distribution(cards_df_participacao_desigual, by_deck=True)
+
+    ax = plot_category_split(by_deck, top_decks=3)
+
+    # get_yticklabels vem de baixo pra cima; invertido = de cima pra baixo.
+    de_cima_pra_baixo = [t.get_text() for t in ax.get_yticklabels()][::-1]
+    assert de_cima_pra_baixo == ["Beta", "Gamma", "Alpha"]
+
+
+def test_plot_category_split_respeita_top_decks(cards_df_participacao_desigual):
+    """top_decks corta a cauda pelos menos participativos."""
+    by_deck = category_distribution(cards_df_participacao_desigual, by_deck=True)
+
+    ax = plot_category_split(by_deck, top_decks=2)
+
+    assert {t.get_text() for t in ax.get_yticklabels()} == {"Beta", "Gamma"}
+
+
+def test_plot_category_split_cor_segue_a_categoria(cards_df):
+    """Cor mapeia pelo nome da categoria, nao pela posicao da coluna.
+
+    Sem Pokemon no recorte, Energy vira a primeira coluna do pivot — se a cor
+    saisse da posicao, Energy herdaria o azul que e de Pokemon.
+    """
+    by_deck = category_distribution(cards_df, by_deck=True)
+    sem_pokemon = by_deck[by_deck["category"] != "Pokemon"]
+
+    ax = plot_category_split(sem_pokemon, top_decks=2)
+
+    handles, labels = ax.get_legend_handles_labels()
+    cores = {
+        label: to_hex(handle.patches[0].get_facecolor())
+        for handle, label in zip(handles, labels)
+    }
+    assert cores["Energy"] == CATEGORY_COLORS["Energy"]
+    assert cores["Trainer"] == CATEGORY_COLORS["Trainer"]
 
 
 @pytest.fixture

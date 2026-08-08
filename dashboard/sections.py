@@ -22,6 +22,16 @@ def _show_axes(ax) -> None:
     plt.close(fig)
 
 
+def _column_axes(height: float = 3.6):
+    """Axes dimensionado pra meia-coluna.
+
+    st.pyplot encolhe o PNG ate a largura da coluna; uma figura larga demais
+    chega a ~0.5 de escala e o texto vira metade do tamanho real.
+    """
+    _, ax = plt.subplots(figsize=(5.5, height))
+    return ax
+
+
 def render_overview(data: DashboardData) -> None:
     """Visao geral: participacao dos arquetipos + split por categoria."""
     st.subheader("Participação dos arquétipos no meta")
@@ -29,7 +39,11 @@ def render_overview(data: DashboardData) -> None:
     n_decks = st.slider("Arquétipos no gráfico", 5, 20, 10, key="ov_decks")
     chart, table = st.columns(2)
     with chart:
-        _show_axes(analysis.plot_deck_share(share, n=n_decks))
+        _show_axes(
+            analysis.plot_deck_share(
+                share, n=n_decks, ax=_column_axes(max(3.6, n_decks * 0.28))
+            )
+        )
     with table:
         st.dataframe(share, width="stretch", hide_index=True)
 
@@ -51,7 +65,12 @@ def render_cards(data: DashboardData) -> None:
     top = compute.top_cards(data.cards_df, data.version, top_n=top_n)
     chart, table = st.columns(2)
     with chart:
-        _show_axes(analysis.plot_top_cards(top, n=min(top_n, 20)))
+        n_bars = min(top_n, 20)
+        _show_axes(
+            analysis.plot_top_cards(
+                top, n=n_bars, ax=_column_axes(max(3.6, n_bars * 0.28))
+            )
+        )
     with table:
         st.dataframe(top, width="stretch", hide_index=True)
 
@@ -99,7 +118,12 @@ def render_archetype(data: DashboardData) -> None:
     chart, table = st.columns(2)
     with chart:
         if not combos.empty:
-            _show_axes(analysis.plot_co_occurring_cards(combos, n=min(top_n, 20)))
+            n_bars = min(top_n, 20)
+            _show_axes(
+                analysis.plot_co_occurring_cards(
+                    combos, n=n_bars, ax=_column_axes(max(3.6, n_bars * 0.28))
+                )
+            )
     with table:
         st.dataframe(combos, width="stretch", hide_index=True)
 
@@ -116,7 +140,9 @@ def render_performance(data: DashboardData) -> None:
     )
     chart, table = st.columns(2)
     with chart:
-        _show_axes(analysis.plot_deck_performance(perf, top_n=win_top))
+        _show_axes(
+            analysis.plot_deck_performance(perf, top_n=win_top, ax=_column_axes())
+        )
     with table:
         st.dataframe(
             perf.sort_values("n_decks", ascending=False),

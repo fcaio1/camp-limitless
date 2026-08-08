@@ -235,18 +235,23 @@ def category_distribution(
 
     Args:
         cards_df: DataFrame de cartas.
-        by_deck: Se True, quebra por arquetipo (col 'deck_name' incluida).
+        by_deck: Se True, quebra por arquetipo e inclui as colunas
+            'deck_name' e 'n_decks' (participacao do arquetipo no meta).
     """
     if cards_df.empty:
         cols = ["category", "total_copies", "share_pct"]
         if by_deck:
-            cols.insert(0, "deck_name")
+            cols = ["deck_name", *cols, "n_decks"]
         return pd.DataFrame(columns=cols)
 
     group_cols = ["deck_name", "category"] if by_deck else ["category"]
     agg = cards_df.groupby(group_cols)["count"].sum().reset_index(name="total_copies")
     if by_deck:
         totals = agg.groupby("deck_name")["total_copies"].transform("sum")
+        # share_pct aqui e share DENTRO do deck (soma 100 por arquetipo), entao
+        # nao ranqueia arquetipo: quem ranqueia e n_decks.
+        decks = _with_deck_uid(cards_df).groupby("deck_name")[DECK_UID_COL].nunique()
+        agg["n_decks"] = agg["deck_name"].map(decks)
     else:
         totals = agg["total_copies"].sum()
     agg["share_pct"] = (agg["total_copies"] / totals) * 100
@@ -1001,6 +1006,13 @@ def mirror_rate(matches_df: pd.DataFrame, min_games: int = 20) -> pd.DataFrame:
 # Plot helpers (lazy import do matplotlib).
 # ---------------------------------------------------------------------------
 
+# Paleta validada (CVD deltaE >= 8, contraste >= 3:1) contra o branco do
+# notebook E o escuro do Streamlit — por isso uma paleta so serve nos dois, e
+# apenas o cromo (fundo/tinta/grid) muda por modo. Ver dashboard/theme.py.
+SERIES_COLOR = "#3987e5"
+CATEGORY_COLORS = {"Pokemon": "#3987e5", "Trainer": "#d95926", "Energy": "#199e70"}
+PHASE_RAMP = ("#86b6ef", "#3987e5", "#1c5cab")  # rampa de hue unico: cedo -> tarde
+
 
 def plot_top_cards(df: pd.DataFrame, n: int = 20, ax: "Axes | None" = None):
     """Grafico horizontal das top N cartas (barh)."""
@@ -1009,7 +1021,7 @@ def plot_top_cards(df: pd.DataFrame, n: int = 20, ax: "Axes | None" = None):
     if ax is None:
         _, ax = plt.subplots(figsize=(8, max(4, n * 0.3)))
     head = df.head(n).iloc[::-1]
-    ax.barh(head["card_name"], head["total_copies"])
+    ax.barh(head["card_name"], head["total_copies"], color=SERIES_COLOR)
     ax.set_xlabel("Total de copias")
     ax.set_title(f"Top {n} cartas no meta")
     return ax
@@ -1022,7 +1034,7 @@ def plot_co_occurring_cards(df: pd.DataFrame, n: int = 20, ax: "Axes | None" = N
     if ax is None:
         _, ax = plt.subplots(figsize=(8, max(4, n * 0.3)))
     head = df.head(n).iloc[::-1]
-    ax.barh(head["card_name"], head["co_occurrence_pct"])
+    ax.barh(head["card_name"], head["co_occurrence_pct"], color=SERIES_COLOR)
     ax.set_xlabel("Co-ocorrencia (%)")
     ax.set_title(f"Top {n} cartas que aparecem junto")
     return ax
@@ -1035,17 +1047,42 @@ def plot_category_split(df_by_deck: pd.DataFrame, top_decks: int = 10):
     pivot = df_by_deck.pivot(
         index="deck_name", columns="category", values="share_pct"
     ).fillna(0)
-    totals = pivot.sum(axis=1).sort_values(ascending=False).head(top_decks).index
-    pivot = pivot.loc[totals]
-    ax = pivot.plot(kind="barh", stacked=True, figsize=(9, max(4, top_decks * 0.4)))
+    # Ordena pela participacao no meta. pivot.sum(axis=1) daria sempre 100% —
+    # as barras sao share dentro do deck — e o "top N" sairia arbitrario.
+    order = (
+        df_by_deck.groupby("deck_name")["n_decks"]
+        .first()
+        .sort_values(ascending=False)
+        .head(top_decks)
+        .index
+    )
+    pivot = pivot.loc[order[::-1]]  # barh cresce pra cima: maior no topo
+    ax = pivot.plot(
+        kind="barh",
+        stacked=True,
+        figsize=(9, max(4, top_decks * 0.4)),
+        # Mapeia pelo nome da coluna: se uma categoria sumir do recorte, as
+        # sobreviventes mantem a cor em vez de herdar a do vizinho.
+        color=CATEGORY_COLORS,
+        # Vao da cor da surface entre os segmentos, em vez de borda desenhada.
+        edgecolor=plt.rcParams["figure.facecolor"],
+        linewidth=2,
+    )
     ax.set_xlabel("Porcentagem (%)")
     ax.set_title("Distribuicao Pokemon / Treinador / Energia por arquetipo")
+    # As barras sempre somam 100%, entao nao sobra espaco dentro dos eixos: a
+    # legenda tem que sair pra fora pra nao cobrir os segmentos.
+    ax.legend(title="Categoria", loc="upper left", bbox_to_anchor=(1.01, 1.0))
     plt.tight_layout()
     return ax
 
 
-def plot_deck_share(df: pd.DataFrame, n: int = 10):
-    """Grafico de pizza da participacao dos top N decks."""
+def plot_deck_share(df: pd.DataFrame, n: int = 10, ax: "Axes | None" = None):
+    """Barras horizontais da participacao dos top N decks (+ 'Outros').
+
+    Share e magnitude ranqueada, nao parte-do-todo num relance: barra deixa
+    comparar arquetipos proximos, coisa que uma pizza de 10+ fatias nao faz.
+    """
     import matplotlib.pyplot as plt
 
     head = df.head(n).copy()
@@ -1055,21 +1092,45 @@ def plot_deck_share(df: pd.DataFrame, n: int = 10):
             [
                 head,
                 pd.DataFrame(
-                    [{"deck_name": "Outros", "n_players": 0, "share_pct": others}]
+                    [
+                        {
+                            # "Other" ja e um arquetipo real da Limitless (deck
+                            # nao classificado); o balde da cauda precisa de um
+                            # nome que nao se confunda com ele no mesmo grafico.
+                            "deck_name": "Demais arquetipos",
+                            "n_players": 0,
+                            "share_pct": others,
+                        }
+                    ]
                 ),
             ],
             ignore_index=True,
         )
-    fig, ax = plt.subplots(figsize=(7, 7))
-    ax.pie(head["share_pct"], labels=head["deck_name"], autopct="%1.1f%%")
+    if ax is None:
+        _, ax = plt.subplots(figsize=(8, max(4, len(head) * 0.35)))
+    head = head.iloc[::-1]  # barh cresce pra cima: maior share no topo
+    ax.barh(head["deck_name"], head["share_pct"], color=SERIES_COLOR)
+    for y, value in enumerate(head["share_pct"]):
+        ax.annotate(
+            f"{value:.1f}%",
+            (value, y),
+            xytext=(4, 0),
+            textcoords="offset points",
+            va="center",
+            fontsize="small",
+        )
+    ax.set_xlim(0, float(head["share_pct"].max()) * 1.15)
+    ax.set_xlabel("Participacao (%)")
     ax.set_title("Participacao dos arquetipos no meta")
+    plt.tight_layout()
     return ax
 
 
 def plot_deck_performance(
     perf_df: pd.DataFrame,
     top_n: int = 3,
-    label_top: int = 10,
+    label_top: int = 5,
+    ax: "Axes | None" = None,
 ):
     """Scatter avg_placing_pct vs winrate% (cada ponto = arquetipo).
 
@@ -1081,12 +1142,17 @@ def plot_deck_performance(
     """
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(9, 6))
+    if ax is None:
+        _, ax = plt.subplots(figsize=(9, 6))
     ax.scatter(
         perf_df["avg_placing_pct"],
         perf_df["winrate_pct"],
         s=perf_df["n_decks"] * 3,
         alpha=0.6,
+        color=SERIES_COLOR,
+        # Anel da cor da surface separa os pontos que se sobrepoem.
+        edgecolors=plt.rcParams["figure.facecolor"],
+        linewidths=0.8,
     )
     ax.invert_xaxis()
     ax.set_xlabel("Classificacao media (% do torneio, esquerda = melhor)")
@@ -1144,7 +1210,14 @@ def plot_placement_distribution(
     data = [subset.loc[subset["deck_name"] == d, "_metric"].values for d in order]
 
     fig, ax = plt.subplots(figsize=(9, max(4, len(order) * 0.4)))
-    ax.boxplot(data, tick_labels=list(order), orientation="horizontal")
+    ax.boxplot(
+        data,
+        tick_labels=list(order),
+        orientation="horizontal",
+        patch_artist=True,
+        # So o preenchimento; a tinta das linhas vem do rcParams do tema.
+        boxprops={"facecolor": SERIES_COLOR, "alpha": 0.55},
+    )
     ax.invert_xaxis()
     ax.set_xlabel(xlabel)
     ax.set_title("Distribuicao de classificacoes por arquetipo (Q1-mediana-Q3)")
@@ -1175,7 +1248,9 @@ def plot_matchup_heatmap(matrix: pd.DataFrame, ax: "Axes | None" = None):
         vmax=100,
         annot=True,
         fmt=".0f",
-        linewidths=0.5,
+        linewidths=2,
+        # Vao da cor da surface entre as celulas, em vez do risco branco fixo.
+        linecolor=plt.rcParams["figure.facecolor"],
         cbar_kws={"label": "Winrate da linha (%)"},
     )
     ax.set_xlabel("Deck adversario (coluna)")
@@ -1199,9 +1274,9 @@ def plot_winrate_by_phase(
 
     head = phase_df.nlargest(n, "games").iloc[::-1]
     phases = [
-        ("winrate_r1_3_pct", "R1-3", "#c6dbef"),
-        ("winrate_r4_6_pct", "R4-6", "#6baed6"),
-        ("winrate_r7_plus_pct", "R7+", "#2171b5"),
+        ("winrate_r1_3_pct", "R1-3", PHASE_RAMP[0]),
+        ("winrate_r4_6_pct", "R4-6", PHASE_RAMP[1]),
+        ("winrate_r7_plus_pct", "R7+", PHASE_RAMP[2]),
     ]
     if ax is None:
         _, ax = plt.subplots(figsize=(9, max(4, len(head) * 0.7)))
@@ -1234,7 +1309,12 @@ def plot_meta_diversity(weekly_df: pd.DataFrame, ax: "Axes | None" = None):
 
     if ax is None:
         _, ax = plt.subplots(figsize=(9, 5))
-    ax.plot(weekly_df["week"], weekly_df["effective_archetypes"], marker="o")
+    ax.plot(
+        weekly_df["week"],
+        weekly_df["effective_archetypes"],
+        marker="o",
+        color=SERIES_COLOR,
+    )
     ax.set_ylabel("Nº efetivo de arquetipos (1/HHI)")
     ax.set_xlabel("Semana")
     ax.set_title("Diversidade do meta por semana")
