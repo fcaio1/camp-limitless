@@ -204,6 +204,29 @@ def test_rate_limit_respects_retry_after_header(client, monkeypatch):
 
 
 @responses.activate
+def test_retry_after_longo_nao_e_truncado(client, monkeypatch):
+    """A janela do Limitless e de 300s (50-in-5min).
+
+    Truncar a espera em 60s fazia o cliente re-tentar ainda dentro da mesma
+    janela e levar 429 de novo, gastando os 5 retries sem nunca sair do limite.
+    """
+    waits: list[float] = []
+    monkeypatch.setattr("limitless.client.time.sleep", lambda s: waits.append(s))
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/tournaments",
+        json={},
+        status=429,
+        headers={"Retry-After": "275"},
+    )
+    responses.add(responses.GET, f"{BASE_URL}/tournaments", json=[], status=200)
+
+    client.list_tournaments(game="PTCG")
+
+    assert any(w == 275.0 for w in waits)
+
+
+@responses.activate
 def test_client_throttles_with_min_interval(monkeypatch):
     """min_interval garante intervalo minimo entre requests sucessivos."""
     waits: list[float] = []

@@ -15,7 +15,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 30
 MAX_RETRIES = 5
-MAX_BACKOFF = 60
+# A janela do Limitless e de 300s ("50-in-5min"), e o Retry-After conta quanto
+# falta dela. Teto menor que a janela fazia o retry cair dentro do mesmo limite
+# e levar 429 de novo, gastando as tentativas sem nunca esperar o bastante.
+MAX_BACKOFF = 300
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 
