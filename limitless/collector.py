@@ -430,6 +430,25 @@ def _accumulate_standing(
         )
 
 
+def _match_label(pairing: dict[str, Any]) -> str:
+    """Rotulo que identifica a partida dentro da rodada.
+
+    A API nomeia a mesma coisa de dois jeitos conforme o tipo de fase: `table`
+    em fase suica, `match` em fase de chave ('W1-1', 'L2-1', 'F'). O segundo e
+    o que torna a partida identificavel, porque uma chave inteira e reportada
+    como uma UNICA rodada — sem ele, o mesmo par jogando de novo (ex: quartas e
+    final) e dois byes do mesmo jogador viram linhas indistinguiveis.
+
+    Volta '' quando a API omite ambos, o que acontece nas linhas de derrota por
+    ausencia (`table` null): ali cada linha ja tem um player1 diferente.
+    """
+    if pairing.get("match") is not None:
+        return str(pairing["match"])
+    if pairing.get("table") is not None:
+        return str(pairing["table"])
+    return ""
+
+
 def _accumulate_match(
     tournament_id: str,
     pairing: dict[str, Any],
@@ -447,7 +466,9 @@ def _accumulate_match(
     rows_matches.append(
         {
             "tournament_id": tournament_id,
+            "phase": _safe_int(pairing.get("phase"), default=1),
             "round": _safe_int(pairing.get("round")),
+            "match_label": _match_label(pairing),
             "player1": player1,
             "player2": player2,
             "deck1": player_to_deck.get(player1, "Unknown"),

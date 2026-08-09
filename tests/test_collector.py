@@ -71,13 +71,23 @@ def _pairing(
     player2: str = "p2",
     winner: str = "p1",
     rnd: int = 1,
+    phase: int = 1,
+    table: int | None = 1,
+    match: str | None = None,
 ) -> dict:
-    return {
+    """Pairing cru da API. `table` (suico) e `match` (chave) sao exclusivos."""
+    pairing = {
         "round": rnd,
+        "phase": phase,
         "player1": player1,
         "player2": player2,
         "winner": winner,
     }
+    if match is not None:
+        pairing["match"] = match
+    else:
+        pairing["table"] = table
+    return pairing
 
 
 def test_parse_decklist_structured_format():
@@ -235,6 +245,77 @@ def test_collect_recent_builds_matches_df_joining_player_to_deck():
     assert row["deck2"] == "Dragapult ex"
     assert row["winner"] == "p1"
     assert row["round"] == 1
+
+
+def test_collect_recent_keeps_swiss_table_as_match_label():
+    """Fase suica: `table` vira match_label, identificando a mesa da rodada."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing("p1"), _standing("p2")]
+    client.tournament_pairings.return_value = [_pairing("p1", "p2", table=7)]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    row = data.matches_df.iloc[0]
+    assert row["phase"] == 1
+    assert row["match_label"] == "7"
+
+
+def test_collect_recent_keeps_bracket_match_as_match_label():
+    """Fase de chave: `match` vira match_label — o `table` nao existe la."""
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing("p1"), _standing("p2")]
+    client.tournament_pairings.return_value = [
+        _pairing("p1", "p2", rnd=5, phase=2, match="W1-1"),
+        _pairing("p1", "p2", rnd=5, phase=2, match="F"),
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert list(data.matches_df["match_label"]) == ["W1-1", "F"]
+    assert list(data.matches_df["phase"]) == [2, 2]
+
+
+def test_collect_recent_distinguishes_repeated_bracket_pairs():
+    """Mesmo par duas vezes na chave sao 2 linhas distintas, nao duplicata.
+
+    Numa chave de eliminacao dupla o `round` e unico pro bracket inteiro, entao
+    (round, player1, player2) colide entre a partida de chave e a final. E o
+    match_label que separa as duas.
+    """
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing("p1"), _standing("p2")]
+    client.tournament_pairings.return_value = [
+        _pairing("p1", "p2", rnd=1, match="W1-1"),
+        _pairing("p1", "p2", rnd=1, match="F"),
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    key = ["tournament_id", "round", "player1", "player2", "match_label"]
+    assert len(data.matches_df) == 2
+    assert not data.matches_df.duplicated(subset=key).any()
+
+
+def test_collect_recent_empty_match_label_when_api_omits_both():
+    """No-show (`table` null, sem `match`) fica com match_label vazio.
+
+    Sao linhas de derrota por ausencia, uma por jogador — o proprio player1 ja
+    as distingue, entao o rotulo vazio nao colide.
+    """
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing("p1"), _standing("p2")]
+    client.tournament_pairings.return_value = [
+        _pairing("p1", player2="", winner="-1", table=None),
+        _pairing("p2", player2="", winner="-1", table=None),
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert list(data.matches_df["match_label"]) == ["", ""]
 
 
 def test_collect_recent_marks_unknown_deck_for_unlisted_player():
