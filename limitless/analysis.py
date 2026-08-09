@@ -892,9 +892,14 @@ def winrate_by_phase(matches_df: pd.DataFrame, min_games: int = 20) -> pd.DataFr
     crescem nas mesas altas tem delta_pct positivo. Espelhos ficam de fora
     (50% por construcao); so partidas decididas contam (ver _decided_long).
 
+    Partida de chave (is_bracket) tambem fica de fora: a API reporta o bracket
+    inteiro como uma unica rodada, entao o `round` de uma final e 1 e ela
+    cairia em r1_3 — contaminando justo o bucket que representa o inicio do
+    suico, e com as partidas de maior nivel do torneio.
+
     Args:
         matches_df: 1 linha por partida (output do collector) com colunas
-            round, player1, player2, deck1, deck2, winner.
+            round, player1, player2, deck1, deck2, winner, is_bracket.
         min_games: descarta decks com menos partidas decididas no total.
 
     Retorna: deck_name, games, games/winrate por fase (r1_3, r4_6,
@@ -912,8 +917,8 @@ def winrate_by_phase(matches_df: pd.DataFrame, min_games: int = 20) -> pd.DataFr
         "winrate_r7_plus_pct",
         "delta_pct",
     ]
-    long = _decided_long(matches_df, keep_cols=("round",))
-    long = long[long["deck_a"] != long["deck_b"]]
+    long = _decided_long(matches_df, keep_cols=("round", "is_bracket"))
+    long = long[(long["deck_a"] != long["deck_b"]) & ~long["is_bracket"].astype(bool)]
     if long.empty:
         return pd.DataFrame(columns=cols)
 

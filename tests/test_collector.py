@@ -299,6 +299,26 @@ def test_collect_recent_distinguishes_repeated_bracket_pairs():
     assert not data.matches_df.duplicated(subset=key).any()
 
 
+def test_collect_recent_flags_bracket_matches():
+    """is_bracket marca a partida que a API identificou por slot de chave.
+
+    E o unico sinal que separa fase de chave de fase suica sem gastar um
+    request no /details: quem tem `match` veio da chave, quem tem `table` veio
+    do suico.
+    """
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing("p1"), _standing("p2")]
+    client.tournament_pairings.return_value = [
+        _pairing("p1", "p2", rnd=1, table=3),
+        _pairing("p1", "p2", rnd=5, match="F"),
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert list(data.matches_df["is_bracket"]) == [False, True]
+
+
 def test_collect_recent_empty_match_label_when_api_omits_both():
     """No-show (`table` null, sem `match`) fica com match_label vazio.
 
@@ -490,6 +510,35 @@ def test_collect_recent_stops_paging_once_page_leaves_window():
 
     assert client.list_tournaments.call_count == 2  # a 3a pagina nao e pedida
     assert list(data.tournaments_df["id"]) == ["t1", "t2", "t3"]  # t4 fora da janela
+
+
+def test_collect_recent_dedupes_tournament_repeated_across_pages():
+    """Torneio que aparece em duas paginas vira UMA linha.
+
+    A lista da API e ordenada por data decrescente e muda enquanto paginamos:
+    um torneio novo no topo empurra todo mundo pra baixo, e quem estava na
+    fronteira da pagina N reaparece na N+1. Sem dedupe, o torneio repetido
+    duplica tambem os standings/cards/matches dele — o loop de coleta roda o
+    corpo inteiro de novo — e estoura a PK das quatro tabelas na carga.
+    """
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.tournament_standings.return_value = [_standing()]
+    client.list_tournaments.side_effect = [
+        [_tournament("t1", dt="2026-05-10"), _tournament("t2", dt="2026-05-09")],
+        # t2 reaparece: a lista andou entre os dois requests
+        [_tournament("t2", dt="2026-05-09"), _tournament("t3", dt="2026-05-08")],
+        [_tournament("t4", dt="2026-04-20")],
+    ]
+
+    data = collect_recent(
+        client,
+        CollectFilters(min_date=date(2026, 5, 1), page_size=2),
+        cache_dir=None,
+    )
+
+    assert list(data.tournaments_df["id"]) == ["t1", "t2", "t3"]
+    assert not data.standings_df.duplicated(subset=["tournament_id", "player"]).any()
 
 
 def test_collect_recent_pages_on_while_window_not_exhausted():

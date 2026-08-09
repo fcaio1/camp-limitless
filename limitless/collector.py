@@ -225,9 +225,16 @@ def _list_filtered_tournaments(
     varreria a historia inteira (~250 paginas em PTCG/STANDARD) so pra
     descartar tudo no filtro no fim — a 6.5s por request, ~27min por execucao,
     independente de quantos dias se pediu.
+
+    Deduplica por id: a lista vem em data decrescente e muda entre os
+    requests, entao um torneio novo no topo empurra quem estava na fronteira
+    da pagina N para a N+1 tambem. O repetido nao seria so uma linha a mais —
+    o loop de coleta roda o corpo inteiro de novo pra ele, duplicando
+    standings, cartas e partidas junto.
     """
     server_format = filters.formats[0] if len(filters.formats) == 1 else None
     collected: list[dict[str, Any]] = []
+    seen: set[str] = set()
     page = 1
     while True:
         batch = _fetch_tournaments_page_cached(
@@ -235,7 +242,10 @@ def _list_filtered_tournaments(
         )
         if not batch:
             break
-        collected.extend(batch)
+        for tour in batch:
+            if tour["id"] not in seen:
+                seen.add(tour["id"])
+                collected.append(tour)
         if len(batch) < filters.page_size:
             break
         if filters.min_date and _page_leaves_window(batch, filters.min_date):
@@ -469,6 +479,8 @@ def _accumulate_match(
             "phase": _safe_int(pairing.get("phase"), default=1),
             "round": _safe_int(pairing.get("round")),
             "match_label": _match_label(pairing),
+            # Unico sinal de fase de chave que nao custa um request no /details.
+            "is_bracket": pairing.get("match") is not None,
             "player1": player1,
             "player2": player2,
             "deck1": player_to_deck.get(player1, "Unknown"),

@@ -1201,19 +1201,19 @@ def phase_matches_df() -> pd.DataFrame:
     sao ruido que deve ser descartado.
     """
     rows = [
-        ("t1", 1, "a1", "b1", "A", "B", "a1"),
-        ("t1", 2, "a1", "b1", "A", "B", "b1"),
-        ("t1", 3, "a1", "b1", "A", "B", "a1"),
-        ("t1", 4, "a1", "b1", "A", "B", "a1"),
-        ("t1", 5, "a1", "b1", "A", "B", "a1"),
-        ("t1", 7, "a1", "b1", "A", "B", "b1"),
-        ("t1", 8, "a1", "b1", "A", "B", "a1"),
-        ("t1", 1, "c1", "d1", "C", "D", "c1"),
+        ("t1", 1, "a1", "b1", "A", "B", "a1", False),
+        ("t1", 2, "a1", "b1", "A", "B", "b1", False),
+        ("t1", 3, "a1", "b1", "A", "B", "a1", False),
+        ("t1", 4, "a1", "b1", "A", "B", "a1", False),
+        ("t1", 5, "a1", "b1", "A", "B", "a1", False),
+        ("t1", 7, "a1", "b1", "A", "B", "b1", False),
+        ("t1", 8, "a1", "b1", "A", "B", "a1", False),
+        ("t1", 1, "c1", "d1", "C", "D", "c1", False),
         # ruido: mirror, bye, arquetipo desconhecido, empate
-        ("t1", 1, "a1", "a2", "A", "A", "a1"),
-        ("t1", 2, "a1", "", "A", "Unknown", "a1"),
-        ("t1", 3, "x1", "b1", "Unknown", "B", "x1"),
-        ("t1", 4, "a1", "b1", "A", "B", "0"),
+        ("t1", 1, "a1", "a2", "A", "A", "a1", False),
+        ("t1", 2, "a1", "", "A", "Unknown", "a1", False),
+        ("t1", 3, "x1", "b1", "Unknown", "B", "x1", False),
+        ("t1", 4, "a1", "b1", "A", "B", "0", False),
     ]
     return pd.DataFrame(
         rows,
@@ -1225,6 +1225,7 @@ def phase_matches_df() -> pd.DataFrame:
             "deck1",
             "deck2",
             "winner",
+            "is_bracket",
         ],
     )
 
@@ -1274,6 +1275,41 @@ def test_winrate_by_phase_missing_phase_is_nan(phase_matches_df):
     assert pd.isna(c["winrate_r4_6_pct"])
     assert pd.isna(c["delta_pct"])
     assert result.iloc[-1]["deck_name"] in {"C", "D"}  # NaN por ultimo
+
+
+def test_winrate_by_phase_excludes_bracket_matches():
+    """Partida de chave fica fora: o `round` dela nao e uma rodada do suico.
+
+    A API reporta a chave inteira como uma unica rodada, entao uma final cairia
+    em r1_3 e contaminaria justo o bucket que representa o inicio do suico.
+    """
+    rows = [
+        ("t1", 1, "a1", "b1", "A", "B", "a1", False),
+        ("t1", 2, "a1", "b1", "A", "B", "a1", False),
+        # a final: mesmo round 1, mas vem da chave — B venceu
+        ("t1", 1, "a1", "b1", "A", "B", "b1", True),
+    ]
+    matches = pd.DataFrame(
+        rows,
+        columns=[
+            "tournament_id",
+            "round",
+            "player1",
+            "player2",
+            "deck1",
+            "deck2",
+            "winner",
+            "is_bracket",
+        ],
+    )
+
+    result = winrate_by_phase(matches, min_games=1)
+    a = result[result["deck_name"] == "A"].iloc[0]
+
+    # Sem o filtro seriam 3 partidas em r1_3 e winrate 66.7%.
+    assert a["games"] == 2
+    assert a["games_r1_3"] == 2
+    assert a["winrate_r1_3_pct"] == pytest.approx(100.0)
 
 
 def test_winrate_by_phase_min_games(phase_matches_df):
