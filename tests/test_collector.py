@@ -299,6 +299,26 @@ def test_collect_recent_distinguishes_repeated_bracket_pairs():
     assert not data.matches_df.duplicated(subset=key).any()
 
 
+def test_collect_recent_flags_bracket_matches():
+    """is_bracket marca a partida que a API identificou por slot de chave.
+
+    E o unico sinal que separa fase de chave de fase suica sem gastar um
+    request no /details: quem tem `match` veio da chave, quem tem `table` veio
+    do suico.
+    """
+    client = MagicMock()
+    client.list_tournaments.return_value = [_tournament("t1")]
+    client.tournament_standings.return_value = [_standing("p1"), _standing("p2")]
+    client.tournament_pairings.return_value = [
+        _pairing("p1", "p2", rnd=1, table=3),
+        _pairing("p1", "p2", rnd=5, match="F"),
+    ]
+
+    data = collect_recent(client, CollectFilters(), cache_dir=None)
+
+    assert list(data.matches_df["is_bracket"]) == [False, True]
+
+
 def test_collect_recent_empty_match_label_when_api_omits_both():
     """No-show (`table` null, sem `match`) fica com match_label vazio.
 

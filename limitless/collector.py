@@ -469,6 +469,8 @@ def _accumulate_match(
             "phase": _safe_int(pairing.get("phase"), default=1),
             "round": _safe_int(pairing.get("round")),
             "match_label": _match_label(pairing),
+            # Unico sinal de fase de chave que nao custa um request no /details.
+            "is_bracket": pairing.get("match") is not None,
             "player1": player1,
             "player2": player2,
             "deck1": player_to_deck.get(player1, "Unknown"),
