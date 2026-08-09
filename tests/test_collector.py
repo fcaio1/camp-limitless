@@ -512,6 +512,35 @@ def test_collect_recent_stops_paging_once_page_leaves_window():
     assert list(data.tournaments_df["id"]) == ["t1", "t2", "t3"]  # t4 fora da janela
 
 
+def test_collect_recent_dedupes_tournament_repeated_across_pages():
+    """Torneio que aparece em duas paginas vira UMA linha.
+
+    A lista da API e ordenada por data decrescente e muda enquanto paginamos:
+    um torneio novo no topo empurra todo mundo pra baixo, e quem estava na
+    fronteira da pagina N reaparece na N+1. Sem dedupe, o torneio repetido
+    duplica tambem os standings/cards/matches dele — o loop de coleta roda o
+    corpo inteiro de novo — e estoura a PK das quatro tabelas na carga.
+    """
+    client = MagicMock()
+    client.tournament_pairings.return_value = []
+    client.tournament_standings.return_value = [_standing()]
+    client.list_tournaments.side_effect = [
+        [_tournament("t1", dt="2026-05-10"), _tournament("t2", dt="2026-05-09")],
+        # t2 reaparece: a lista andou entre os dois requests
+        [_tournament("t2", dt="2026-05-09"), _tournament("t3", dt="2026-05-08")],
+        [_tournament("t4", dt="2026-04-20")],
+    ]
+
+    data = collect_recent(
+        client,
+        CollectFilters(min_date=date(2026, 5, 1), page_size=2),
+        cache_dir=None,
+    )
+
+    assert list(data.tournaments_df["id"]) == ["t1", "t2", "t3"]
+    assert not data.standings_df.duplicated(subset=["tournament_id", "player"]).any()
+
+
 def test_collect_recent_pages_on_while_window_not_exhausted():
     """Pagina inteira dentro da janela nao encerra a paginacao."""
     client = MagicMock()
